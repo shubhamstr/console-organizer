@@ -12,7 +12,7 @@ const DISABLED_ICONS = {
   128: "icons/icon-disabled-128.png",
 };
 
-function setTabIconState(tabId, enabled) {
+function setTabIconState(tabId, enabled, errorCount) {
   if (typeof tabId !== "number" || tabId < 0) return;
 
   const path = enabled ? ENABLED_ICONS : DISABLED_ICONS;
@@ -26,6 +26,18 @@ function setTabIconState(tabId, enabled) {
   chrome.action.setTitle({ tabId, title }, () => {
     void chrome.runtime.lastError;
   });
+
+  const count =
+    typeof errorCount === "number" && errorCount > 0 ? errorCount : 0;
+  const badgeText = count === 0 ? "" : count > 99 ? "99+" : String(count);
+  chrome.action.setBadgeText({ tabId, text: badgeText }, () => {
+    void chrome.runtime.lastError;
+  });
+  if (badgeText) {
+    chrome.action.setBadgeBackgroundColor({ tabId, color: "#cf222e" }, () => {
+      void chrome.runtime.lastError;
+    });
+  }
 }
 
 chrome.runtime.onConnect.addListener((port) => {
@@ -38,15 +50,15 @@ chrome.runtime.onConnect.addListener((port) => {
     if (typeof message.tabId !== "number" || message.tabId < 0) return;
 
     if (trackedTabId !== null && trackedTabId !== message.tabId) {
-      setTabIconState(trackedTabId, false);
+      setTabIconState(trackedTabId, false, 0);
     }
     trackedTabId = message.tabId;
-    setTabIconState(trackedTabId, Boolean(message.enabled));
+    setTabIconState(trackedTabId, Boolean(message.enabled), message.errorCount);
   });
 
   port.onDisconnect.addListener(() => {
     if (trackedTabId !== null) {
-      setTabIconState(trackedTabId, false);
+      setTabIconState(trackedTabId, false, 0);
       trackedTabId = null;
     }
   });

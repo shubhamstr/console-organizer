@@ -1,14 +1,22 @@
 {
   "manifest_version": 3,
   "name": "Console Organizer",
-  "version": "1.1.0",
-  "description": "Enhanced DevTools console with regex search, match navigation, grouped logs, timestamps, interactive JSON tree, and export",
+  "version": "1.2.0",
+  "description": "Auto-capturing DevTools console with %c custom styles, color rules, table/group/time/count/assert/trace, filter presets, pin & JSON diff, watch alerts, and source links",
   "devtools_page": "devtools.html",
   "background": {
     "service_worker": "background.js"
   },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content-hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ],
   "action": {
-    "default_title": "Console Organizer — Disabled",
+    "default_title": "Console Organizer — Auto-capturing (Open DevTools to view)",
     "default_icon": {
       "16": "icons/icon-disabled-16.png",
       "32": "icons/icon-disabled-32.png",

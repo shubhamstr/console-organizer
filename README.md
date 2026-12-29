@@ -1,27 +1,47 @@
 # 🧰 Console Organizer – Chrome DevTools Extension
 
-A lightweight, zero-dependency Chrome **DevTools extension** (Manifest V3) that enhances the browser console with **regex & inverted search, match navigation, grouped repeated logs, timestamps, interactive JSON trees, and export**.
+A lightweight, zero-dependency Chrome **DevTools extension** (Manifest V3) that automatically captures logs from page load (`document_start`) and enhances the browser console with **custom `%c` styling, color rules, extra console methods, filter presets, pin & JSON diff, watch alerts, and source link navigation**.
 
 ---
 
 ## ✨ Features
 
-* **DevTools-themed UI** — automatically matches Chrome's light or dark theme (`chrome.devtools.panels.themeName`)
-* **Advanced search & highlight**
-  * Plain text or **Regex** mode (`.*`) with live syntax validation
-  * **Case-sensitive** (`Aa`) and **Invert filter** (`!`) toggles
-  * **Jump to Next / Previous match** with live match counter (`1 / N`)
-  * Automatically expands nested objects containing search matches
-* **Log level filters with live counts** — `log`, `info`, `warn`, `error`, `debug`
-* **Global error capture** — catches uncaught `error` and `unhandledrejection` events
-* **Interactive JSON tree viewer** — expand/collapse nested objects, arrays, `Map`, `Set`, and `Error` stack traces (state persists across renders)
-* **Safe serialization** — handles circular references, `BigInt`, `Symbol`, `undefined`, `NaN`/`Infinity`, `Date`, `RegExp`, functions, and DOM nodes without breaking the page
-* **Group similar logs** — collapses consecutive identical logs with a repeat badge (`×N`)
-* **Timestamps & caller source** — toggleable `HH:MM:SS.mmm` timestamps with delta tooltip (`+142ms`) and caller file/line display
-* **Preserve log across reloads** — keeps logs with navigation markers and automatically re-injects the capture hook on navigation
-* **Pause / Resume capture** & **Auto-scroll lock**
-* **Copy & Export** — hover copy button on every row, plus export visible logs as **JSON** or **TXT**
-* **Persistent preferences** — filter toggles and UI options are saved in `localStorage`
+* **Automatic Capture (no need to keep the tab open)**
+  * Injects `content-hook.js` in the `MAIN` world at `document_start`
+  * Buffers up to `2000` logs per page even when DevTools is closed — open **Console Organizer** anytime to inspect them
+  * Fallback injection via `chrome.devtools.inspectedWindow.eval` for tabs opened before install/reload
+* **Top extension toolbar status icon**
+  * Shows enabled/disabled capture state and live red error count badge exclusively on Chrome's top extension icon
+* **Custom Styling & Color Rules**
+  * **Native `%c` CSS styling** (plus `%s`, `%d`, `%i`, `%f`, `%o`, `%O`) rendered safely with an allowlisted CSS sanitizer
+  * **Custom Color Rules** — match text/regex/level to apply custom row background, text color, accent border, and badge label (with live preview and JSON import/export)
+  * **Auto-color** — automatically tints `[TAG]` prefixes, HTTP methods (`GET`, `POST`, etc.), status codes (`2xx`/`4xx`/`5xx`), and URLs
+  * Built-in **Guide** modal with copy-paste examples and a **Run Demo Logs** button
+* **Expanded Console Methods**
+  * `console.log`, `info`, `warn`, `error`, `debug`
+  * `console.table()` — interactive sortable data table
+  * `console.group()` / `groupCollapsed()` / `groupEnd()` — nested collapsible groups (auto-reveal on search hits)
+  * `console.time()` / `timeLog()` / `timeEnd()`
+  * `console.count()` / `countReset()`
+  * `console.assert()` and `console.trace()` with expandable stack traces
+  * Global `error` and `unhandledrejection` capture
+* **Advanced Search & Filter Presets**
+  * Plain text, **Regex** (`.*`), **Case-sensitive** (`Aa`), **Invert** (`!`), and Next/Previous match navigation (`1 / N`)
+  * Structured tokens: `level:error`, `src:api.js`, `-src:hmr`, `-exclude`
+  * **Saved Filter Presets** — save and apply filter configurations in one click from the toolbar chip bar
+* **Interactive JSON Tree Actions**
+  * Expand/collapse nested objects, arrays, `Map`, `Set`, and `Error` stacks
+  * Hover any node to **Copy value** or **Copy path** (e.g. `data.items[0].id`)
+  * Global **Expand all / Collapse all** buttons (`⊞` / `⊟`)
+* **Pin / Bookmark & JSON Diff**
+  * Pin important rows (`☆`/`★`) and filter with the **★ Pinned** chip
+  * Select any two logs (**Diff** button) to compare payloads side-by-side with `+added`, `-removed`, `~changed` stats and exact property paths
+* **Watch Alerts**
+  * Define regex/text/level watch rules to highlight incoming matches, show batched toasts, track hit counts, and optionally send desktop notifications
+* **Source Link Navigation**
+  * Click any row's source file/line link to jump straight to that location in DevTools **Sources** (with copy fallback)
+* **Rich Exports**
+  * Export visible logs as **JSON**, **TXT**, **HTML** (preserves colors & badges), **CSV**, or **Markdown**
 
 ---
 
@@ -32,7 +52,7 @@ A lightweight, zero-dependency Chrome **DevTools extension** (Manifest V3) that 
 | `Ctrl+F` / `Cmd+F` | Focus search filter |
 | `Enter` (in search) | Next match |
 | `Shift+Enter` (in search) | Previous match |
-| `Escape` (in search) | Clear filter (or blur if empty) |
+| `Escape` | Close open modal, or clear/blur search filter |
 | `Ctrl+L` / `Cmd+L` | Clear all logs |
 
 ---
@@ -43,23 +63,14 @@ A lightweight, zero-dependency Chrome **DevTools extension** (Manifest V3) that 
 2. Open Chrome and go to `chrome://extensions`
 3. Enable **Developer mode**
 4. Click **Load unpacked** and select the project folder
-5. Open DevTools on any webpage and select the **Console Organizer** tab
-
-*(If you already had it loaded, click the **Reload** icon on the extension card and reopen DevTools.)*
-
----
-
-## 🧩 How It Works
-
-* Injects a versioned, lightweight hook into the inspected page via `chrome.devtools.inspectedWindow.eval`
-* Wraps `console.log`, `info`, `warn`, `error`, and `debug` (while preserving the original console behavior) plus global error listeners
-* Streams only new entries incrementally using a monotonic sequence ID with a bounded ring buffer (`2000` logs in-page, `5000` in-panel)
-* Re-attaches automatically on page navigation
+5. Reload any already-open page so `document_start` capture activates
+6. Open DevTools and select the **Console Organizer** tab (open **Guide → Run Demo Logs** to test every feature right away)
 
 ---
 
 ## ⚠️ Limitations
 
-* Only captures logs emitted after the panel is opened (or after navigation)
-* Restricted pages (`chrome://`, Chrome Web Store, etc.) do not allow DevTools `eval` injection
+* Restricted pages (`chrome://`, Chrome Web Store, etc.) do not allow content script or DevTools injection
+* Logs captured before opening the panel are limited by the in-page ring buffer (`2000` entries per page; `5000` in-panel)
+* For `file://` URLs, enable **Allow access to file URLs** on the extension card in `chrome://extensions`
 * Not intended for production logging

@@ -83,7 +83,7 @@
           <input
             id="filterInput"
             type="text"
-            placeholder="Filter logs… (Ctrl+F)"
+            placeholder="Filter logs… (level:error src:app.js -noise) (Ctrl+F)"
             autocomplete="off"
             spellcheck="false"
             aria-label="Filter logs"
@@ -183,6 +183,9 @@
           >
             <option value="json">JSON</option>
             <option value="txt">TXT</option>
+            <option value="html">HTML</option>
+            <option value="csv">CSV</option>
+            <option value="md">MD</option>
           </select>
           <button
             id="exportBtn"
@@ -238,8 +241,88 @@
             <span>Debug</span>
             <span class="count" id="countDebug">0</span>
           </label>
+          <label class="chip chip-table">
+            <input type="checkbox" id="showTable" checked />
+            <span>Table</span>
+            <span class="count" id="countTable">0</span>
+          </label>
+          <label class="chip chip-group">
+            <input type="checkbox" id="showGroup" checked />
+            <span>Group</span>
+            <span class="count" id="countGroup">0</span>
+          </label>
+          <label class="chip chip-pinned" title="Show only pinned/bookmarked logs">
+            <input type="checkbox" id="onlyPinned" />
+            <span>★ Pinned</span>
+            <span class="count" id="countPinned">0</span>
+          </label>
         </div>
 
+        <div class="feature-actions">
+          <button
+            id="expandAllBtn"
+            class="icon-btn compact"
+            type="button"
+            title="Expand all JSON trees, groups, and stack traces"
+          >
+            ⊞
+          </button>
+          <button
+            id="collapseAllBtn"
+            class="icon-btn compact"
+            type="button"
+            title="Collapse all JSON trees, groups, and stack traces"
+          >
+            ⊟
+          </button>
+          <button
+            id="presetsBtn"
+            class="icon-btn"
+            type="button"
+            title="Save or load filter presets"
+          >
+            <span>Presets</span>
+            <span class="pill-count" id="presetsCount" hidden>0</span>
+          </button>
+          <button
+            id="rulesBtn"
+            class="icon-btn"
+            type="button"
+            title="Custom color & badge rules"
+          >
+            <span>Rules</span>
+            <span class="pill-count" id="rulesCount" hidden>0</span>
+          </button>
+          <button
+            id="watchBtn"
+            class="icon-btn"
+            type="button"
+            title="Watch alerts for matching logs"
+          >
+            <span>Watch</span>
+            <span class="pill-count pill-alert" id="watchHitCount" hidden>0</span>
+          </button>
+          <button
+            id="diffBtn"
+            class="icon-btn"
+            type="button"
+            title="Compare two selected logs with JSON diff"
+          >
+            <span>Diff</span>
+            <span class="pill-count" id="diffSelectedCount" hidden>0</span>
+          </button>
+          <button
+            id="guideBtn"
+            class="icon-btn"
+            type="button"
+            title="Custom style & console methods guide"
+          >
+            <span>Guide</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="toolbar-row toolbar-options">
         <div class="option-toggles">
           <label class="toggle" title="Collapse consecutive identical logs">
             <input type="checkbox" id="groupSimilar" checked />
@@ -248,6 +331,10 @@
           <label class="toggle" title="Show timestamps on each log">
             <input type="checkbox" id="showTimestamps" checked />
             <span>Timestamps</span>
+          </label>
+          <label class="toggle" title="Auto-highlight HTTP methods, status codes, URLs, and [TAG] prefixes">
+            <input type="checkbox" id="autoColor" checked />
+            <span>Auto-color</span>
           </label>
           <label class="toggle" title="Keep logs across page reloads">
             <input type="checkbox" id="preserveLog" />
@@ -258,6 +345,7 @@
             <span>Auto-scroll</span>
           </label>
         </div>
+        <div id="presetBar" class="preset-bar" hidden></div>
       </div>
     </header>
 
@@ -266,14 +354,339 @@
     <footer class="statusbar">
       <div class="status-left">
         <span id="statusSummary">0 logs</span>
+        <span id="captureBadge" class="status-capture" title="Auto-capturing from document_start even before DevTools opens">Auto-capture active</span>
         <span id="regexError" class="status-error" hidden></span>
         <span id="hookWarning" class="status-warn" hidden></span>
       </div>
       <div class="status-right">
+        <span id="diffBanner" class="status-diff" hidden></span>
         <span id="pauseIndicator" class="status-badge" hidden>Paused</span>
         <span id="toastMessage" class="status-toast" hidden></span>
       </div>
     </footer>
+
+    <!-- Single-card tabbed modal -->
+    <div id="modalBackdrop" class="modal-backdrop" hidden>
+      <section id="panelModal" class="modal modal-wide" role="dialog" aria-label="Console Organizer tools">
+        <div class="modal-nav-header">
+          <div class="modal-nav-tabs" role="tablist" aria-label="Console Organizer panels">
+            <button type="button" class="modal-nav-tab" role="tab" aria-selected="false" data-modal-tab="presetsModal">Presets</button>
+            <button type="button" class="modal-nav-tab" role="tab" aria-selected="false" data-modal-tab="rulesModal">Color Rules</button>
+            <button type="button" class="modal-nav-tab" role="tab" aria-selected="false" data-modal-tab="watchModal">Watch Alerts</button>
+            <button type="button" class="modal-nav-tab" role="tab" aria-selected="false" data-modal-tab="diffModal">JSON Diff</button>
+            <button type="button" class="modal-nav-tab active" role="tab" aria-selected="true" data-modal-tab="guideModal">Guide</button>
+          </div>
+          <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+        </div>
+
+        <!-- Presets Pane -->
+        <div id="presetsModal" class="modal-pane" role="tabpanel" aria-labelledby="presetsTitle" hidden>
+          <div class="modal-pane-bar">
+            <h2 id="presetsTitle">Filter Presets</h2>
+          </div>
+          <div class="modal-body">
+            <form id="presetForm" class="inline-form">
+              <input
+                id="presetNameInput"
+                type="text"
+                class="text-input"
+                placeholder="Preset name (e.g. API Errors, Auth Logs)"
+                required
+                maxlength="40"
+              />
+              <button type="submit" class="btn-primary">Save Current Filters</button>
+            </form>
+            <p class="modal-hint">
+              Saves your current search query, match case, regex, invert mode, level chips, and pinned-only state.
+            </p>
+            <div id="presetsList" class="item-list"></div>
+          </div>
+        </div>
+
+        <!-- Custom Color Rules Pane -->
+        <div id="rulesModal" class="modal-pane" role="tabpanel" aria-labelledby="rulesTitle" hidden>
+          <div class="modal-pane-bar">
+            <h2 id="rulesTitle">Custom Style &amp; Color Rules</h2>
+            <div class="modal-header-actions">
+              <button type="button" id="openGuideFromRulesBtn" class="icon-btn">Style Guide</button>
+              <button type="button" id="exportRulesBtn" class="icon-btn">Export JSON</button>
+              <button type="button" id="importRulesBtn" class="icon-btn">Import JSON</button>
+              <input type="file" id="importRulesFile" accept=".json,application/json" hidden />
+            </div>
+          </div>
+          <div class="modal-body">
+            <form id="ruleForm" class="rule-form">
+              <input type="hidden" id="ruleEditId" />
+              <div class="form-grid">
+                <label class="field">
+                  <span>Rule name</span>
+                  <input id="ruleName" type="text" class="text-input" placeholder="e.g. API Success" />
+                </label>
+                <label class="field">
+                  <span>Match pattern</span>
+                  <input id="rulePattern" type="text" class="text-input mono" placeholder="e.g. \[API\]|200 OK" required />
+                </label>
+                <label class="field">
+                  <span>Level</span>
+                  <select id="ruleLevel" class="select-input">
+                    <option value="any">Any level</option>
+                    <option value="log">Log</option>
+                    <option value="info">Info</option>
+                    <option value="warn">Warn</option>
+                    <option value="error">Error</option>
+                    <option value="debug">Debug</option>
+                    <option value="table">Table</option>
+                    <option value="group">Group</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Badge label (optional)</span>
+                  <input id="ruleBadge" type="text" class="text-input" placeholder="e.g. API" maxlength="18" />
+                </label>
+              </div>
+              <div class="form-row-wrap">
+                <label class="toggle">
+                  <input type="checkbox" id="ruleRegex" />
+                  <span>Regex</span>
+                </label>
+                <label class="toggle">
+                  <input type="checkbox" id="ruleMatchCase" />
+                  <span>Match case</span>
+                </label>
+                <label class="color-field">
+                  <span>Text</span>
+                  <input type="color" id="ruleTextColor" value="#0f766e" />
+                  <input type="checkbox" id="ruleUseText" checked title="Apply text color" />
+                </label>
+                <label class="color-field">
+                  <span>Row bg</span>
+                  <input type="color" id="ruleBgColor" value="#ccfbf1" />
+                  <input type="checkbox" id="ruleUseBg" checked title="Apply background color" />
+                </label>
+                <label class="color-field">
+                  <span>Border / Badge</span>
+                  <input type="color" id="ruleBorderColor" value="#14b8a6" />
+                  <input type="checkbox" id="ruleUseBorder" checked title="Apply accent border & badge color" />
+                </label>
+                <div class="form-submit-group">
+                  <button type="button" id="ruleCancelEditBtn" class="icon-btn" hidden>Cancel</button>
+                  <button type="submit" id="ruleSaveBtn" class="btn-primary">Add Rule</button>
+                </div>
+              </div>
+              <div id="rulePreview" class="rule-preview">
+                <span class="rule-preview-label">Preview:</span>
+                <div id="rulePreviewRow" class="log-row log">
+                  <span id="rulePreviewBadge" class="custom-badge" hidden></span>
+                  <span class="log-text">[API] GET /users/42 returned 200 OK in 48ms</span>
+                </div>
+              </div>
+            </form>
+            <div id="rulesList" class="item-list"></div>
+          </div>
+        </div>
+
+        <!-- Watch Alerts Pane -->
+        <div id="watchModal" class="modal-pane" role="tabpanel" aria-labelledby="watchTitle" hidden>
+          <div class="modal-pane-bar">
+            <h2 id="watchTitle">Watch Alerts</h2>
+            <div class="modal-header-actions">
+              <label class="toggle" title="Send a desktop notification when a watch rule matches">
+                <input type="checkbox" id="watchDesktopNotify" />
+                <span>Desktop notifications</span>
+              </label>
+              <button type="button" id="clearWatchHitsBtn" class="icon-btn">Reset hits</button>
+            </div>
+          </div>
+          <div class="modal-body">
+            <form id="watchForm" class="rule-form">
+              <div class="form-grid">
+                <label class="field">
+                  <span>Alert label</span>
+                  <input id="watchName" type="text" class="text-input" placeholder="e.g. Auth 401" />
+                </label>
+                <label class="field">
+                  <span>Match pattern</span>
+                  <input id="watchPattern" type="text" class="text-input mono" placeholder="e.g. 401|CORS|Unhandled" required />
+                </label>
+                <label class="field">
+                  <span>Level</span>
+                  <select id="watchLevel" class="select-input">
+                    <option value="any">Any level</option>
+                    <option value="log">Log</option>
+                    <option value="info">Info</option>
+                    <option value="warn">Warn</option>
+                    <option value="error">Error</option>
+                    <option value="debug">Debug</option>
+                  </select>
+                </label>
+                <div class="field field-inline-end">
+                  <label class="toggle">
+                    <input type="checkbox" id="watchRegex" />
+                    <span>Regex</span>
+                  </label>
+                  <label class="toggle">
+                    <input type="checkbox" id="watchMatchCase" />
+                    <span>Case</span>
+                  </label>
+                  <button type="submit" class="btn-primary">Add Alert</button>
+                </div>
+              </div>
+            </form>
+            <p class="modal-hint">
+              Alerts trigger when new incoming logs match an enabled rule (batched briefly so noisy loops don't spam toasts).
+            </p>
+            <div id="watchList" class="item-list"></div>
+          </div>
+        </div>
+
+        <!-- JSON Diff Pane -->
+        <div id="diffModal" class="modal-pane" role="tabpanel" aria-labelledby="diffTitle" hidden>
+          <div class="modal-pane-bar">
+            <h2 id="diffTitle">JSON Diff</h2>
+            <div class="modal-header-actions">
+              <label class="toggle">
+                <input type="checkbox" id="diffShowUnchanged" />
+                <span>Show unchanged</span>
+              </label>
+              <button type="button" id="diffSwapBtn" class="icon-btn">Swap A/B</button>
+              <button type="button" id="diffClearSelectionBtn" class="icon-btn">Clear selection</button>
+            </div>
+          </div>
+          <div class="modal-body">
+            <div class="diff-selectors">
+              <div class="diff-slot">
+                <span class="diff-slot-tag tag-a">A (Before)</span>
+                <span id="diffLabelA" class="diff-slot-label">Click “Diff” on any log row</span>
+              </div>
+              <div class="diff-slot">
+                <span class="diff-slot-tag tag-b">B (After)</span>
+                <span id="diffLabelB" class="diff-slot-label">Click “Diff” on a second log row</span>
+              </div>
+            </div>
+            <div id="diffSummary" class="diff-summary" hidden></div>
+            <div id="diffOutput" class="diff-output"></div>
+          </div>
+        </div>
+
+        <!-- Custom Style & Console Guide Pane -->
+        <div id="guideModal" class="modal-pane" role="tabpanel" aria-labelledby="guideTitle" hidden>
+          <div class="modal-pane-bar">
+            <h2 id="guideTitle">Custom Style &amp; Console Guide</h2>
+            <button type="button" id="runDemoLogsBtn" class="btn-primary">Run Demo Logs</button>
+          </div>
+          <div class="guide-tabs" role="tablist" aria-label="Guide sections">
+            <button type="button" class="guide-tab active" role="tab" aria-selected="true" data-guide-tab="styles">%c Styles</button>
+            <button type="button" class="guide-tab" role="tab" aria-selected="false" data-guide-tab="rules">Rules</button>
+            <button type="button" class="guide-tab" role="tab" aria-selected="false" data-guide-tab="methods">Methods</button>
+            <button type="button" class="guide-tab" role="tab" aria-selected="false" data-guide-tab="search">Search</button>
+            <button type="button" class="guide-tab" role="tab" aria-selected="false" data-guide-tab="capture">Capture</button>
+          </div>
+          <div class="modal-body guide-body">
+            <div class="guide-pane" role="tabpanel" data-guide-pane="styles">
+              <p>Use standard browser <code>%c</code> directives in your code — Console Organizer parses and renders them safely with colors, backgrounds, padding, borders, and font styles:</p>
+              <div class="code-card">
+                <pre><code>// Single styled badge
+console.log("%c READY ", "background:#16a34a; color:#fff; font-weight:bold; padding:2px 6px; border-radius:4px");
+
+// Multi-segment styled log
+console.info(
+  "%c[API]%c GET /users %c200 OK%c 42ms",
+  "background:#0ea5e9; color:#fff; font-weight:700; padding:1px 5px; border-radius:3px",
+  "color:#38bdf8; font-weight:600",
+  "color:#16a34a; font-weight:700",
+  "color:#64748b"
+);
+
+// Helper logger for your app
+const logTag = (tag, bg, ...args) =&gt;
+  console.log(`%c ${tag} `, `background:${bg};color:#fff;font-weight:bold;border-radius:3px;padding:1px 4px`, ...args);
+
+logTag("AUTH", "#7c3aed", "Token refreshed", { userId: 42 });
+logTag("PAY", "#ea580c", "Checkout started", { amount: 1999 });</code></pre>
+                <button type="button" class="copy-code-btn" data-copy-prev>Copy</button>
+              </div>
+              <p class="guide-note">
+                <strong>Also supported specifiers:</strong> <code>%s</code> (string), <code>%d</code> / <code>%i</code> (integer), <code>%f</code> (float), <code>%o</code> / <code>%O</code> (object).
+                Allowed safe CSS properties: <code>color</code>, <code>background</code>, <code>background-color</code>, <code>font-weight</code>, <code>font-style</code>, <code>font-size</code> (clamped to 24px), <code>font-family</code>, <code>padding*</code>, <code>margin*</code>, <code>border*</code>, <code>border-radius</code>, <code>text-decoration</code>, <code>text-transform</code>, <code>letter-spacing</code>, <code>line-height</code>, <code>opacity</code>, <code>text-shadow</code>, <code>box-shadow</code>.
+              </p>
+            </div>
+
+            <div class="guide-pane" role="tabpanel" data-guide-pane="rules" hidden>
+              <p>
+                Color logs <strong>without touching your app code</strong> using Custom Rules — ideal for highlighting third-party, framework, or production logs.
+              </p>
+              <ul class="guide-list">
+                <li>Match by <strong>plain text</strong> or <strong>Regex</strong>, optionally scoped to a specific log level (<code>log</code>, <code>info</code>, <code>warn</code>, <code>error</code>, <code>debug</code>, <code>table</code>, <code>group</code>).</li>
+                <li>Customize row <strong>text color</strong>, <strong>background</strong>, <strong>left accent border</strong>, and an optional <strong>badge label</strong> (e.g. <code>API</code>, <code>AUTH</code>).</li>
+                <li>Rules can be toggled on/off, previewed live, and exported/imported as JSON.</li>
+                <li>Enable <strong>Auto-color</strong> in the toolbar to automatically tint <code>[TAG]</code> prefixes, HTTP methods (<code>GET</code>, <code>POST</code>, etc.), status codes (<code>2xx</code>/<code>4xx</code>/<code>5xx</code>), and URLs.</li>
+              </ul>
+              <div class="guide-actions-row">
+                <button type="button" id="openRulesFromGuideBtn" class="btn-primary">Open Color Rules</button>
+              </div>
+            </div>
+
+            <div class="guide-pane" role="tabpanel" data-guide-pane="methods" hidden>
+              <p>Console Organizer wraps additional console APIs while preserving native DevTools behavior:</p>
+              <div class="code-card">
+                <pre><code>// Interactive sortable table
+console.table([
+  { name: "Alice", role: "Admin", latency: 24 },
+  { name: "Bob", role: "Editor", latency: 51 },
+]);
+
+// Collapsible groups (nested supported)
+console.group("Checkout Flow");
+console.log("Cart validated");
+console.groupCollapsed("Payment Details");
+console.log({ method: "card", last4: "4242" });
+console.groupEnd();
+console.groupEnd();
+
+// Timers, counters, assertions, and stack traces
+console.time("fetchUsers");
+console.timeLog("fetchUsers", "cache miss");
+console.timeEnd("fetchUsers");
+
+console.count("render");
+console.count("render");
+console.countReset("render");
+
+console.assert(2 + 2 === 5, "Math check failed", { expected: 4 });
+console.trace("Trace caller chain");</code></pre>
+                <button type="button" class="copy-code-btn" data-copy-prev>Copy</button>
+              </div>
+            </div>
+
+            <div class="guide-pane" role="tabpanel" data-guide-pane="search" hidden>
+              <p>Combine plain text/regex with structured tokens and productivity shortcuts:</p>
+              <ul class="guide-list">
+                <li><code>level:error</code> — filter by level (<code>log</code>, <code>info</code>, <code>warn</code>, <code>error</code>, <code>debug</code>, <code>table</code>, <code>group</code>)</li>
+                <li><code>src:api.js</code> / <code>-src:hmr</code> — include or exclude by source filename</li>
+                <li><code>-heartbeat</code> — exclude entries containing a term (works alongside plain search)</li>
+                <li><strong>Click a source filename</strong> on any row to jump directly to that file and line in DevTools Sources</li>
+                <li><strong>Hover any JSON property</strong> to <em>Copy value</em> or <em>Copy path</em> (e.g. <code>user.roles[0]</code>)</li>
+                <li><strong>Pin &amp; Diff:</strong> click <code>☆</code> to pin a log, or click <code>Diff</code> on any two logs to compare them side-by-side</li>
+                <li><strong>Shortcuts:</strong> <code>Ctrl/Cmd+F</code> Search · <code>Enter</code>/<code>Shift+Enter</code> Next/Prev match · <code>Ctrl/Cmd+L</code> Clear · <code>Esc</code> Close modal/clear filter</li>
+              </ul>
+            </div>
+
+            <div class="guide-pane" role="tabpanel" data-guide-pane="capture" hidden>
+              <p>
+                You <strong>do not need to keep this tab open</strong> to collect logs.
+              </p>
+              <ul class="guide-list">
+                <li>A lightweight <code>MAIN</code>-world hook (<code>content-hook.js</code>) runs automatically at <code>document_start</code> on every page.</li>
+                <li>Logs emitted from initial page load are buffered automatically (up to <strong>2,000 entries per page</strong>, <strong>5,000 in-panel</strong>) even while DevTools is closed.</li>
+                <li>Open the <strong>Console Organizer</strong> tab anytime to pull and inspect the full buffered history.</li>
+                <li>For tabs opened before installing/reloading the extension, Console Organizer automatically falls back to injecting the hook on open.</li>
+                <li>For <code>file://</code> pages, enable <strong>Allow access to file URLs</strong> in <code>chrome://extensions</code>. Restricted pages (<code>chrome://</code>, Chrome Web Store) cannot be hooked.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
 
     <script src="panel.js"></script>
   </body>
