@@ -1,13 +1,41 @@
 (function () {
   "use strict";
 
-  const VERSION = 3;
+  const VERSION = 4;
   const MAX_BUFFER = 2000;
   const MAX_DEPTH = 6;
   const MAX_KEYS = 100;
   const MAX_TABLE_ROWS = 200;
   const MAX_TABLE_COLS = 40;
   const MAX_STRING = 8000;
+  const MAX_API_BODY = 32000;
+  const MAX_API_DOMAINS = 200;
+
+  const DEFAULT_API_CONFIG = {
+    enabled: true,
+    logRequests: true,
+    logResponses: true,
+    failuresOnly: false,
+    ignoreNoise: true,
+    graphqlLabels: true,
+    captureHeaders: true,
+    captureQuery: true,
+    captureRequestBody: true,
+    captureResponseBody: true,
+    redactSensitive: true,
+    slowThresholdMs: 500,
+    dupWindowMs: 2000,
+    ignoredPatterns: [],
+  };
+
+  const SENSITIVE_HEADER_RE =
+    /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token|x-csrf-token|x-xsrf-token|api-key)$/i;
+
+  const STATIC_ASSET_RE =
+    /\.(?:js|mjs|cjs|css|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|eot|otf|wasm)(?:$|[?#])/i;
+
+  const BINARY_CONTENT_TYPE_RE =
+    /^(?:image|audio|video|font)\/|application\/(?:octet-stream|pdf|zip|gzip|wasm|protobuf|grpc)/i;
 
   if (typeof window.__DEVTOOLS_LOGGER_PAUSED__ !== "boolean") {
     window.__DEVTOOLS_LOGGER_PAUSED__ = false;
@@ -38,6 +66,15 @@
   }
   if (!Array.isArray(window.__DEVTOOLS_LOGGER_GROUPS__)) {
     window.__DEVTOOLS_LOGGER_GROUPS__ = [];
+  }
+  if (!window.__DEVTOOLS_LOGGER_API_CONFIG__) {
+    window.__DEVTOOLS_LOGGER_API_CONFIG__ = Object.assign({}, DEFAULT_API_CONFIG);
+  }
+  if (!window.__DEVTOOLS_LOGGER_API_DOMAINS__) {
+    window.__DEVTOOLS_LOGGER_API_DOMAINS__ = {};
+  }
+  if (!window.__DEVTOOLS_LOGGER_API_RECENT__) {
+    window.__DEVTOOLS_LOGGER_API_RECENT__ = new Map();
   }
 
   if (!window.__DEVTOOLS_LOGGER_ORIG__) {
@@ -461,6 +498,7 @@
       if (opts.groupId) entry.groupId = opts.groupId;
       if (typeof opts.collapsed === "boolean") entry.collapsed = opts.collapsed;
       if (opts.traceStack) entry.traceStack = opts.traceStack;
+      if (opts.api) entry.api = opts.api;
 
       const buf = window.__DEVTOOLS_CONSOLE_LOGS__;
       buf.push(entry);
@@ -668,6 +706,645 @@
     });
   }
 
+  // API Interceptor (fetch + XMLHttpRequest)
+  function getApiCfg() {
+    return Object.assign({}, DEFAULT_API_CONFIG, window.__DEVTOOLS_LOGGER_API_CONFIG__ || {});
+  }
+
+  function truncateApiStr(s) {
+    if (typeof s !== "string") return s;
+    if (s.length <= MAX_API_BODY) return s;
+    return s.slice(0, MAX_API_BODY) + "… (" + (s.length - MAX_API_BODY) + " more chars)";
+  }
+
+  function resolveUrlInfo(rawUrl) {
+    try {
+      const base = typeof location !== "undefined" && location.href ? location.href : undefined;
+      const u = new URL(String(rawUrl || ""), base);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+      const query = {};
+      u.searchParams.forEach(function (v, k) {
+        if (Object.prototype.hasOwnProperty.call(query, k)) {
+          if (Array.isArray(query[k])) query[k].push(v);
+          else query[k] = [query[k], v];
+        } else {
+          query[k] = v;
+        }
+      });
+      return {
+        href: u.href,
+        origin: u.origin,
+        host: u.host,
+        pathname: u.pathname || "/",
+        search: u.search || "",
+        query,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function trackDomain(origin) {
+    if (!origin) return;
+    const map = window.__DEVTOOLS_LOGGER_API_DOMAINS__;
+    if (!map) return;
+    if (Object.prototype.hasOwnProperty.call(map, origin)) {
+      map[origin] = (map[origin] || 0) + 1;
+    } else if (Object.keys(map).length < MAX_API_DOMAINS) {
+      map[origin] = 1;
+    }
+  }
+
+  function shouldIgnoreApiCall(urlInfo, method, cfg) {
+    if (!urlInfo) return true;
+    if (cfg.ignoreNoise) {
+      if (method === "OPTIONS") return true;
+      if (STATIC_ASSET_RE.test(urlInfo.pathname)) return true;
+      if (/\/favicon\.ico(?:$|[?#])/i.test(urlInfo.pathname)) return true;
+    }
+    const patterns = Array.isArray(cfg.ignoredPatterns) ? cfg.ignoredPatterns : [];
+    for (let i = 0; i < patterns.length; i++) {
+      const pat = String(patterns[i] || "").trim();
+      if (!pat) continue;
+      if (urlInfo.href.toLowerCase().includes(pat.toLowerCase())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function normalizeHeaders(raw, redact) {
+    const out = {};
+    if (!raw) return out;
+    function setPair(k, v) {
+      const key = String(k || "").trim();
+      if (!key) return;
+      out[key] = redact && SENSITIVE_HEADER_RE.test(key) ? "[REDACTED]" : String(v);
+    }
+    try {
+      if (
+        (typeof Headers !== "undefined" && raw instanceof Headers) ||
+        (typeof raw.forEach === "function" && typeof raw.get === "function")
+      ) {
+        raw.forEach(function (v, k) {
+          setPair(k, v);
+        });
+      } else if (Array.isArray(raw)) {
+        for (let i = 0; i < raw.length; i++) {
+          if (Array.isArray(raw[i]) && raw[i].length >= 2) {
+            setPair(raw[i][0], raw[i][1]);
+          }
+        }
+      } else if (typeof raw === "object") {
+        const keys = Object.keys(raw);
+        for (let i = 0; i < keys.length; i++) {
+          setPair(keys[i], raw[keys[i]]);
+        }
+      }
+    } catch {}
+    return out;
+  }
+
+  function parseRawHeaderString(rawStr, redact) {
+    const out = {};
+    if (!rawStr || typeof rawStr !== "string") return out;
+    const lines = rawStr.trim().split(/[\r\n]+/);
+    for (let i = 0; i < lines.length; i++) {
+      const idx = lines[i].indexOf(":");
+      if (idx <= 0) continue;
+      const key = lines[i].slice(0, idx).trim();
+      const val = lines[i].slice(idx + 1).trim();
+      if (!key) continue;
+      out[key] = redact && SENSITIVE_HEADER_RE.test(key) ? "[REDACTED]" : val;
+    }
+    return out;
+  }
+
+  function parseBodyValue(raw) {
+    if (raw === undefined || raw === null) return undefined;
+    if (typeof raw === "string") {
+      if (!raw.length) return "";
+      const trimmed = raw.trim();
+      if (
+        (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+        (trimmed.startsWith("[") && trimmed.endsWith("]"))
+      ) {
+        try {
+          if (raw.length <= MAX_API_BODY) {
+            return JSON.parse(raw);
+          }
+        } catch {}
+      }
+      return truncateApiStr(raw);
+    }
+    if (typeof URLSearchParams !== "undefined" && raw instanceof URLSearchParams) {
+      const obj = {};
+      raw.forEach(function (v, k) {
+        if (Object.prototype.hasOwnProperty.call(obj, k)) {
+          if (Array.isArray(obj[k])) obj[k].push(v);
+          else obj[k] = [obj[k], v];
+        } else {
+          obj[k] = v;
+        }
+      });
+      return obj;
+    }
+    if (typeof FormData !== "undefined" && raw instanceof FormData) {
+      const obj = {};
+      raw.forEach(function (v, k) {
+        const val = typeof v === "string" ? truncateApiStr(v) : "[File: " + (v && v.name ? v.name : "binary") + "]";
+        if (Object.prototype.hasOwnProperty.call(obj, k)) {
+          if (Array.isArray(obj[k])) obj[k].push(val);
+          else obj[k] = [obj[k], val];
+        } else {
+          obj[k] = val;
+        }
+      });
+      return obj;
+    }
+    if (typeof Blob !== "undefined" && raw instanceof Blob) {
+      return "[Blob " + (raw.type || "unknown") + ", " + raw.size + " bytes]";
+    }
+    if (typeof ArrayBuffer !== "undefined" && (raw instanceof ArrayBuffer || ArrayBuffer.isView(raw))) {
+      return "[Binary " + (raw.byteLength || 0) + " bytes]";
+    }
+    if (typeof ReadableStream !== "undefined" && raw instanceof ReadableStream) {
+      return "[ReadableStream]";
+    }
+    try {
+      return serialize(raw, 0, new WeakSet());
+    } catch {
+      return "[Unserializable body]";
+    }
+  }
+
+  function extractGraphqlOp(urlInfo, parsedReqBody, cfg) {
+    if (!cfg.graphqlLabels) return "";
+    const isGqlPath = /graphql/i.test(urlInfo.pathname);
+    if (parsedReqBody && typeof parsedReqBody === "object" && !Array.isArray(parsedReqBody)) {
+      if (typeof parsedReqBody.operationName === "string" && parsedReqBody.operationName.trim()) {
+        return parsedReqBody.operationName.trim();
+      }
+      if (isGqlPath && typeof parsedReqBody.query === "string") {
+        const m = parsedReqBody.query.match(/\b(?:query|mutation|subscription)\s+([A-Za-z_][A-Za-z0-9_]*)/);
+        if (m) return m[1];
+      }
+    }
+    if (isGqlPath && urlInfo.query && typeof urlInfo.query.operationName === "string") {
+      return urlInfo.query.operationName;
+    }
+    return "";
+  }
+
+  function checkDuplicate(endpointKey, phase, cfg) {
+    const recent = window.__DEVTOOLS_LOGGER_API_RECENT__;
+    if (!recent || !cfg.dupWindowMs) return false;
+    const key = phase + "|" + endpointKey;
+    const now = Date.now();
+    const prev = recent.get(key);
+    recent.set(key, now);
+    if (recent.size > 300) {
+      const firstKey = recent.keys().next().value;
+      if (firstKey !== undefined) recent.delete(firstKey);
+    }
+    return typeof prev === "number" && now - prev <= cfg.dupWindowMs;
+  }
+
+  function emitApiLog(apiMeta, cfg, caller) {
+    try {
+      if (!cfg.enabled || window.__DEVTOOLS_LOGGER_PAUSED__) return;
+      const details = {};
+      details.url = apiMeta.url;
+      details.method = apiMeta.method;
+      if (apiMeta.graphqlOp) details.operation = apiMeta.graphqlOp;
+      if (apiMeta.phase === "response") {
+        details.status = apiMeta.isError && !apiMeta.status ? "NETWORK_ERROR" : apiMeta.status + (apiMeta.statusText ? " " + apiMeta.statusText : "");
+        if (typeof apiMeta.durationMs === "number") details.durationMs = Number(apiMeta.durationMs.toFixed(1));
+        if (typeof apiMeta.sizeBytes === "number") details.sizeBytes = apiMeta.sizeBytes;
+      }
+      if (apiMeta.errorMessage) details.error = apiMeta.errorMessage;
+      if (cfg.captureQuery && apiMeta.query && Object.keys(apiMeta.query).length > 0) {
+        details.query = apiMeta.query;
+      }
+      if (cfg.captureHeaders) {
+        if (apiMeta.requestHeaders && Object.keys(apiMeta.requestHeaders).length > 0) {
+          details.requestHeaders = apiMeta.requestHeaders;
+        }
+        if (apiMeta.phase === "response" && apiMeta.responseHeaders && Object.keys(apiMeta.responseHeaders).length > 0) {
+          details.responseHeaders = apiMeta.responseHeaders;
+        }
+      }
+      if (cfg.captureRequestBody && apiMeta.requestBody !== undefined) {
+        details.requestBody = apiMeta.requestBody;
+      }
+      if (apiMeta.phase === "response" && cfg.captureResponseBody && apiMeta.responseBody !== undefined) {
+        details.responseBody = apiMeta.responseBody;
+      }
+
+      const serializedMeta = Object.assign({}, apiMeta);
+      if (serializedMeta.requestBody !== undefined) {
+        serializedMeta.requestBody = serialize(serializedMeta.requestBody, 0, new WeakSet());
+      }
+      if (serializedMeta.responseBody !== undefined) {
+        serializedMeta.responseBody = serialize(serializedMeta.responseBody, 0, new WeakSet());
+      }
+
+      pushLog("api", [], {
+        kind: "api",
+        rawArgs: [serialize(details, 0, new WeakSet())],
+        caller: caller || { source: apiMeta.transport.toUpperCase(), sourceUrl: "", line: null, col: null },
+        api: serializedMeta,
+      });
+    } catch {}
+  }
+
+  function isTextLikeContentType(ct) {
+    if (!ct) return true;
+    const lower = ct.toLowerCase();
+    if (BINARY_CONTENT_TYPE_RE.test(lower)) return false;
+    return true;
+  }
+
+  function nextApiReqId() {
+    window.__DEVTOOLS_LOGGER_API_SEQ__ = (window.__DEVTOOLS_LOGGER_API_SEQ__ || 0) + 1;
+    return "req-" + window.__DEVTOOLS_LOGGER_API_SEQ__;
+  }
+
+  // Patch window.fetch
+  if (typeof window.fetch === "function" && !window.__DEVTOOLS_LOGGER_FETCH_PATCHED__) {
+    window.__DEVTOOLS_LOGGER_FETCH_PATCHED__ = true;
+    const origFetch = window.fetch;
+    window.__DEVTOOLS_LOGGER_ORIG__.fetch = origFetch;
+
+    window.fetch = function __co_hook__(input, init) {
+      let cfg = null;
+      let urlInfo = null;
+      let method = "GET";
+      let reqHeaders = {};
+      let reqBodyParsed = undefined;
+      let reqId = "";
+      let startMs = 0;
+      let caller = null;
+      let graphqlOp = "";
+      let endpointKey = "";
+      let tracked = false;
+
+      try {
+        cfg = getApiCfg();
+        if (cfg.enabled && !window.__DEVTOOLS_LOGGER_PAUSED__) {
+          const isReqObj = typeof Request !== "undefined" && input instanceof Request;
+          const rawUrl = isReqObj ? input.url : input && typeof input === "object" && input.href ? input.href : String(input || "");
+          urlInfo = resolveUrlInfo(rawUrl);
+          method = String((init && init.method) || (isReqObj && input.method) || "GET").toUpperCase();
+
+          if (urlInfo && !shouldIgnoreApiCall(urlInfo, method, cfg)) {
+            tracked = true;
+            trackDomain(urlInfo.origin);
+            reqId = nextApiReqId();
+            startMs = nowMs();
+            caller = captureCaller();
+
+            if (isReqObj && input.headers) {
+              reqHeaders = normalizeHeaders(input.headers, cfg.redactSensitive);
+            }
+            if (init && init.headers) {
+              reqHeaders = Object.assign(reqHeaders, normalizeHeaders(init.headers, cfg.redactSensitive));
+            }
+            if (init && Object.prototype.hasOwnProperty.call(init, "body")) {
+              reqBodyParsed = parseBodyValue(init.body);
+            }
+            graphqlOp = extractGraphqlOp(urlInfo, reqBodyParsed, cfg);
+            endpointKey = method + " " + urlInfo.origin + urlInfo.pathname + (graphqlOp ? "#" + graphqlOp : "");
+
+            if (cfg.logRequests && !cfg.failuresOnly) {
+              const isDup = checkDuplicate(endpointKey, "request", cfg);
+              emitApiLog(
+                {
+                  reqId,
+                  transport: "fetch",
+                  phase: "request",
+                  method,
+                  url: urlInfo.href,
+                  origin: urlInfo.origin,
+                  host: urlInfo.host,
+                  pathname: urlInfo.pathname,
+                  search: urlInfo.search,
+                  query: cfg.captureQuery ? urlInfo.query : {},
+                  status: 0,
+                  statusText: "",
+                  ok: true,
+                  durationMs: null,
+                  sizeBytes: null,
+                  graphqlOp,
+                  isError: false,
+                  isSlow: false,
+                  isDuplicate: isDup,
+                  requestHeaders: cfg.captureHeaders ? reqHeaders : {},
+                  responseHeaders: {},
+                  requestBody: cfg.captureRequestBody ? reqBodyParsed : undefined,
+                  responseBody: undefined,
+                  errorMessage: "",
+                  endpointKey,
+                },
+                cfg,
+                caller
+              );
+            }
+          }
+        }
+      } catch {}
+
+      const fetchPromise = origFetch.apply(this, arguments);
+      if (!tracked || !fetchPromise || typeof fetchPromise.then !== "function") {
+        return fetchPromise;
+      }
+
+      fetchPromise.then(
+        function (response) {
+          try {
+            const latestCfg = getApiCfg();
+            if (!latestCfg.enabled || !latestCfg.logResponses) return;
+            const durationMs = nowMs() - startMs;
+            const status = response ? response.status : 0;
+            const statusText = response ? response.statusText || "" : "";
+            const ok = response ? Boolean(response.ok) : false;
+            const isError = !ok || status >= 400;
+            if (latestCfg.failuresOnly && !isError) return;
+
+            const respHeaders = latestCfg.captureHeaders && response
+              ? normalizeHeaders(response.headers, latestCfg.redactSensitive)
+              : {};
+            const ct = response && response.headers ? response.headers.get("content-type") || "" : "";
+            const cl = response && response.headers ? Number(response.headers.get("content-length")) : NaN;
+            const isSlow = latestCfg.slowThresholdMs > 0 && durationMs >= latestCfg.slowThresholdMs;
+            const isDup = checkDuplicate(endpointKey, "response", latestCfg);
+
+            const finalize = function (respBody, measuredSize) {
+              emitApiLog(
+                {
+                  reqId,
+                  transport: "fetch",
+                  phase: "response",
+                  method,
+                  url: urlInfo.href,
+                  origin: urlInfo.origin,
+                  host: urlInfo.host,
+                  pathname: urlInfo.pathname,
+                  search: urlInfo.search,
+                  query: latestCfg.captureQuery ? urlInfo.query : {},
+                  status,
+                  statusText,
+                  ok,
+                  durationMs,
+                  sizeBytes: Number.isFinite(cl) && cl >= 0 ? cl : measuredSize,
+                  graphqlOp,
+                  isError,
+                  isSlow,
+                  isDuplicate: isDup,
+                  requestHeaders: latestCfg.captureHeaders ? reqHeaders : {},
+                  responseHeaders: respHeaders,
+                  requestBody: latestCfg.captureRequestBody ? reqBodyParsed : undefined,
+                  responseBody: latestCfg.captureResponseBody ? respBody : undefined,
+                  errorMessage: "",
+                  endpointKey,
+                },
+                latestCfg,
+                caller
+              );
+            };
+
+            if (latestCfg.captureResponseBody && response && typeof response.clone === "function" && response.type !== "opaque" && isTextLikeContentType(ct)) {
+              try {
+                const clone = response.clone();
+                clone.text().then(
+                  function (text) {
+                    finalize(parseBodyValue(text), text.length);
+                  },
+                  function () {
+                    finalize(undefined, null);
+                  }
+                );
+              } catch {
+                finalize(undefined, null);
+              }
+            } else {
+              finalize(!isTextLikeContentType(ct) ? "[Binary " + ct + "]" : undefined, null);
+            }
+          } catch {}
+        },
+        function (err) {
+          try {
+            const latestCfg = getApiCfg();
+            if (!latestCfg.enabled || !latestCfg.logResponses) return;
+            const durationMs = nowMs() - startMs;
+            const isSlow = latestCfg.slowThresholdMs > 0 && durationMs >= latestCfg.slowThresholdMs;
+            emitApiLog(
+              {
+                reqId,
+                transport: "fetch",
+                phase: "response",
+                method,
+                url: urlInfo.href,
+                origin: urlInfo.origin,
+                host: urlInfo.host,
+                pathname: urlInfo.pathname,
+                search: urlInfo.search,
+                query: latestCfg.captureQuery ? urlInfo.query : {},
+                status: 0,
+                statusText: "ERR",
+                ok: false,
+                durationMs,
+                sizeBytes: null,
+                graphqlOp,
+                isError: true,
+                isSlow,
+                isDuplicate: false,
+                requestHeaders: latestCfg.captureHeaders ? reqHeaders : {},
+                responseHeaders: {},
+                requestBody: latestCfg.captureRequestBody ? reqBodyParsed : undefined,
+                responseBody: undefined,
+                errorMessage: err && err.message ? String(err.message) : String(err || "Network error"),
+                endpointKey,
+              },
+              latestCfg,
+              caller
+            );
+          } catch {}
+        }
+      );
+
+      return fetchPromise;
+    };
+  }
+
+  // Patch XMLHttpRequest
+  if (typeof XMLHttpRequest !== "undefined" && !window.__DEVTOOLS_LOGGER_XHR_PATCHED__) {
+    window.__DEVTOOLS_LOGGER_XHR_PATCHED__ = true;
+    const origOpen = XMLHttpRequest.prototype.open;
+    const origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+    const origSend = XMLHttpRequest.prototype.send;
+    window.__DEVTOOLS_LOGGER_ORIG__.xhrOpen = origOpen;
+    window.__DEVTOOLS_LOGGER_ORIG__.xhrSetHeader = origSetHeader;
+    window.__DEVTOOLS_LOGGER_ORIG__.xhrSend = origSend;
+
+    XMLHttpRequest.prototype.open = function __co_hook__(method, url) {
+      try {
+        this.__coXhr = {
+          method: String(method || "GET").toUpperCase(),
+          rawUrl: url,
+          headers: {},
+          caller: captureCaller(),
+        };
+      } catch {}
+      return origOpen.apply(this, arguments);
+    };
+
+    XMLHttpRequest.prototype.setRequestHeader = function __co_hook__(header, value) {
+      try {
+        if (this.__coXhr && header) {
+          this.__coXhr.headers[String(header)] = String(value);
+        }
+      } catch {}
+      return origSetHeader.apply(this, arguments);
+    };
+
+    XMLHttpRequest.prototype.send = function __co_hook__(body) {
+      try {
+        const meta = this.__coXhr;
+        const cfg = getApiCfg();
+        if (meta && cfg.enabled && !window.__DEVTOOLS_LOGGER_PAUSED__) {
+          const urlInfo = resolveUrlInfo(meta.rawUrl);
+          if (urlInfo && !shouldIgnoreApiCall(urlInfo, meta.method, cfg)) {
+            trackDomain(urlInfo.origin);
+            const reqId = nextApiReqId();
+            const startMs = nowMs();
+            const reqHeaders = normalizeHeaders(meta.headers, cfg.redactSensitive);
+            const reqBodyParsed = body !== undefined ? parseBodyValue(body) : undefined;
+            const graphqlOp = extractGraphqlOp(urlInfo, reqBodyParsed, cfg);
+            const endpointKey = meta.method + " " + urlInfo.origin + urlInfo.pathname + (graphqlOp ? "#" + graphqlOp : "");
+
+            if (cfg.logRequests && !cfg.failuresOnly) {
+              const isDup = checkDuplicate(endpointKey, "request", cfg);
+              emitApiLog(
+                {
+                  reqId,
+                  transport: "xhr",
+                  phase: "request",
+                  method: meta.method,
+                  url: urlInfo.href,
+                  origin: urlInfo.origin,
+                  host: urlInfo.host,
+                  pathname: urlInfo.pathname,
+                  search: urlInfo.search,
+                  query: cfg.captureQuery ? urlInfo.query : {},
+                  status: 0,
+                  statusText: "",
+                  ok: true,
+                  durationMs: null,
+                  sizeBytes: null,
+                  graphqlOp,
+                  isError: false,
+                  isSlow: false,
+                  isDuplicate: isDup,
+                  requestHeaders: cfg.captureHeaders ? reqHeaders : {},
+                  responseHeaders: {},
+                  requestBody: cfg.captureRequestBody ? reqBodyParsed : undefined,
+                  responseBody: undefined,
+                  errorMessage: "",
+                  endpointKey,
+                },
+                cfg,
+                meta.caller
+              );
+            }
+
+            const xhr = this;
+            let emitted = false;
+            const onDone = function (kindLabel) {
+              if (emitted) return;
+              emitted = true;
+              try {
+                const latestCfg = getApiCfg();
+                if (!latestCfg.enabled || !latestCfg.logResponses) return;
+                const durationMs = nowMs() - startMs;
+                const status = typeof xhr.status === "number" ? xhr.status : 0;
+                const statusText = xhr.statusText || (kindLabel !== "load" ? kindLabel.toUpperCase() : "");
+                const isError = kindLabel !== "load" || status === 0 || status >= 400;
+                if (latestCfg.failuresOnly && !isError) return;
+
+                let respHeaders = {};
+                let ct = "";
+                try {
+                  const rawH = xhr.getAllResponseHeaders();
+                  respHeaders = latestCfg.captureHeaders ? parseRawHeaderString(rawH, latestCfg.redactSensitive) : {};
+                  ct = xhr.getResponseHeader("content-type") || "";
+                } catch {}
+
+                let respBody = undefined;
+                let sizeBytes = null;
+                if (latestCfg.captureResponseBody && kindLabel === "load") {
+                  try {
+                    const rt = xhr.responseType || "";
+                    if ((rt === "" || rt === "text") && isTextLikeContentType(ct)) {
+                      const txt = xhr.responseText || "";
+                      sizeBytes = txt.length;
+                      respBody = parseBodyValue(txt);
+                    } else if (rt === "json") {
+                      respBody = parseBodyValue(xhr.response);
+                    } else if (rt) {
+                      respBody = "[" + rt + " response]";
+                    }
+                  } catch {}
+                }
+
+                const isSlow = latestCfg.slowThresholdMs > 0 && durationMs >= latestCfg.slowThresholdMs;
+                const isDup = checkDuplicate(endpointKey, "response", latestCfg);
+
+                emitApiLog(
+                  {
+                    reqId,
+                    transport: "xhr",
+                    phase: "response",
+                    method: meta.method,
+                    url: urlInfo.href,
+                    origin: urlInfo.origin,
+                    host: urlInfo.host,
+                    pathname: urlInfo.pathname,
+                    search: urlInfo.search,
+                    query: latestCfg.captureQuery ? urlInfo.query : {},
+                    status,
+                    statusText,
+                    ok: !isError,
+                    durationMs,
+                    sizeBytes,
+                    graphqlOp,
+                    isError,
+                    isSlow,
+                    isDuplicate: isDup,
+                    requestHeaders: latestCfg.captureHeaders ? reqHeaders : {},
+                    responseHeaders: respHeaders,
+                    requestBody: latestCfg.captureRequestBody ? reqBodyParsed : undefined,
+                    responseBody: respBody,
+                    errorMessage: kindLabel !== "load" ? "Request " + kindLabel : "",
+                    endpointKey,
+                  },
+                  latestCfg,
+                  meta.caller
+                );
+              } catch {}
+            };
+
+            xhr.addEventListener("load", function () { onDone("load"); });
+            xhr.addEventListener("error", function () { onDone("error"); });
+            xhr.addEventListener("abort", function () { onDone("aborted"); });
+            xhr.addEventListener("timeout", function () { onDone("timeout"); });
+          }
+        }
+      } catch {}
+      return origSend.apply(this, arguments);
+    };
+  }
+
   window.__DEVTOOLS_LOGGER_API__ = {
     getSince: function (sinceSeq) {
       const buf = window.__DEVTOOLS_CONSOLE_LOGS__ || [];
@@ -689,6 +1366,140 @@
     },
     setPaused: function (flag) {
       window.__DEVTOOLS_LOGGER_PAUSED__ = Boolean(flag);
+    },
+    setApiConfig: function (cfg) {
+      if (cfg && typeof cfg === "object") {
+        window.__DEVTOOLS_LOGGER_API_CONFIG__ = Object.assign({}, DEFAULT_API_CONFIG, cfg);
+      }
+    },
+    getApiConfig: function () {
+      return getApiCfg();
+    },
+    getApiDomains: function () {
+      return Object.assign({}, window.__DEVTOOLS_LOGGER_API_DOMAINS__ || {});
+    },
+    clearApiDomains: function () {
+      window.__DEVTOOLS_LOGGER_API_DOMAINS__ = {};
+    },
+    emitDemoApiLogs: function () {
+      const cfg = getApiCfg();
+      const prevEnabled = cfg.enabled;
+      cfg.enabled = true;
+      const samples = [
+        {
+          reqId: "demo-1",
+          transport: "fetch",
+          phase: "request",
+          method: "GET",
+          url: "https://api.example.com/v1/users?role=admin",
+          origin: "https://api.example.com",
+          host: "api.example.com",
+          pathname: "/v1/users",
+          search: "?role=admin",
+          query: { role: "admin" },
+          status: 0,
+          statusText: "",
+          ok: true,
+          durationMs: null,
+          sizeBytes: null,
+          graphqlOp: "",
+          isError: false,
+          isSlow: false,
+          isDuplicate: false,
+          requestHeaders: { Accept: "application/json", Authorization: "[REDACTED]" },
+          responseHeaders: {},
+          requestBody: undefined,
+          responseBody: undefined,
+          errorMessage: "",
+          endpointKey: "GET https://api.example.com/v1/users",
+        },
+        {
+          reqId: "demo-1",
+          transport: "fetch",
+          phase: "response",
+          method: "GET",
+          url: "https://api.example.com/v1/users?role=admin",
+          origin: "https://api.example.com",
+          host: "api.example.com",
+          pathname: "/v1/users",
+          search: "?role=admin",
+          query: { role: "admin" },
+          status: 200,
+          statusText: "OK",
+          ok: true,
+          durationMs: 48.2,
+          sizeBytes: 184,
+          graphqlOp: "",
+          isError: false,
+          isSlow: false,
+          isDuplicate: false,
+          requestHeaders: { Accept: "application/json", Authorization: "[REDACTED]" },
+          responseHeaders: { "content-type": "application/json" },
+          requestBody: undefined,
+          responseBody: { count: 2, users: [{ id: 1, name: "Alice" }, { id: 2, name: "Bob" }] },
+          errorMessage: "",
+          endpointKey: "GET https://api.example.com/v1/users",
+        },
+        {
+          reqId: "demo-2",
+          transport: "fetch",
+          phase: "response",
+          method: "GET",
+          url: "https://api.example.com/v1/users?role=admin",
+          origin: "https://api.example.com",
+          host: "api.example.com",
+          pathname: "/v1/users",
+          search: "?role=admin",
+          query: { role: "admin" },
+          status: 200,
+          statusText: "OK",
+          ok: true,
+          durationMs: 742.5,
+          sizeBytes: 245,
+          graphqlOp: "",
+          isError: false,
+          isSlow: true,
+          isDuplicate: true,
+          requestHeaders: { Accept: "application/json", Authorization: "[REDACTED]" },
+          responseHeaders: { "content-type": "application/json" },
+          requestBody: undefined,
+          responseBody: { count: 3, users: [{ id: 1, name: "Alice" }, { id: 2, name: "Bob" }, { id: 3, name: "Carol" }] },
+          errorMessage: "",
+          endpointKey: "GET https://api.example.com/v1/users",
+        },
+        {
+          reqId: "demo-3",
+          transport: "xhr",
+          phase: "response",
+          method: "POST",
+          url: "https://auth.example.com/oauth/token",
+          origin: "https://auth.example.com",
+          host: "auth.example.com",
+          pathname: "/oauth/token",
+          search: "",
+          query: {},
+          status: 401,
+          statusText: "Unauthorized",
+          ok: false,
+          durationMs: 129.4,
+          sizeBytes: 62,
+          graphqlOp: "",
+          isError: true,
+          isSlow: false,
+          isDuplicate: false,
+          requestHeaders: { "Content-Type": "application/json" },
+          responseHeaders: { "content-type": "application/json" },
+          requestBody: { grant_type: "refresh_token" },
+          responseBody: { error: "invalid_grant", message: "Token expired" },
+          errorMessage: "",
+          endpointKey: "POST https://auth.example.com/oauth/token",
+        },
+      ];
+      samples.forEach(function (s) {
+        trackDomain(s.origin);
+        emitApiLog(s, cfg, { source: "demo", sourceUrl: "", line: null, col: null });
+      });
+      cfg.enabled = prevEnabled;
     },
   };
 

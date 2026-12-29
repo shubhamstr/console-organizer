@@ -40,8 +40,15 @@ A lightweight, zero-dependency Chrome **DevTools extension** (Manifest V3) that 
   * Define regex/text/level watch rules to highlight incoming matches, show batched toasts, track hit counts, and optionally send desktop notifications
 * **Source Link Navigation**
   * Click any row's source file/line link to jump straight to that location in DevTools **Sources** (with copy fallback)
-* **Rich Exports**
+* **API Interceptor (fetch & XMLHttpRequest)**
+  * Auto-discovers unique API domains on the page and populates the **API Domain dropdown** (selection saved per site)
+  * Configurable in the **API Interceptor** modal tab: toggle requests/responses, failures only, ignore `OPTIONS` & static assets, GraphQL `operationName` labels, headers, query params, request/response bodies, and automatic sensitive header redaction (`Authorization`, `Cookie`, `x-api-key`)
+  * Highlights **SLOW** requests (configurable threshold) and **DUP** duplicate calls fired within 2 seconds
+  * One-click row actions: **cURL**, **fetch()**, and **Diff prev** (compares against the previous call to the same endpoint in JSON Diff)
+  * Dedicated **API** chip and structured filter tokens: `method:POST`, `status:4xx`, `domain:api.example.com`, `slow:>500`
+* **Rich Exports & Session Import**
   * Export visible logs as **JSON**, **TXT**, **HTML** (preserves colors & badges), **CSV**, or **Markdown**
+  * **Import** exported JSON sessions back into Console Organizer (restores API logs, domains, tables, groups, and diff support for bug reports)
 
 ---
 

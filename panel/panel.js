@@ -1,13 +1,15 @@
 (() => {
   "use strict";
 
-  const HOOK_VERSION = 3;
+  const HOOK_VERSION = 4;
   const POLL_INTERVAL_MS = 350;
   const PANEL_MAX_LOGS = 5000;
   const PREFS_KEY = "console_organizer_prefs_v2";
   const PRESETS_KEY = "console_organizer_presets_v1";
   const RULES_KEY = "console_organizer_rules_v1";
   const WATCH_KEY = "console_organizer_watch_v1";
+  const API_CONFIG_KEY = "console_organizer_api_v1";
+  const API_DOMAIN_BY_HOST_KEY = "console_organizer_api_domain_by_host_v1";
 
   const LEVEL_ICONS = {
     log: "•",
@@ -17,6 +19,7 @@
     debug: "◦",
     table: "▦",
     group: "▸",
+    api: "⇄",
   };
 
   const ALLOWED_CSS_PROPS = new Set([
@@ -74,6 +77,8 @@
   const clearBtn = document.getElementById("clearBtn");
   const exportFormatEl = document.getElementById("exportFormat");
   const exportBtn = document.getElementById("exportBtn");
+  const importBtn = document.getElementById("importBtn");
+  const importSessionFile = document.getElementById("importSessionFile");
 
   const levelCheckboxes = {
     log: document.getElementById("showLog"),
@@ -83,6 +88,7 @@
     debug: document.getElementById("showDebug"),
     table: document.getElementById("showTable"),
     group: document.getElementById("showGroup"),
+    api: document.getElementById("showApi"),
   };
 
   const levelCounts = {
@@ -93,6 +99,7 @@
     debug: document.getElementById("countDebug"),
     table: document.getElementById("countTable"),
     group: document.getElementById("countGroup"),
+    api: document.getElementById("countApi"),
   };
 
   const onlyPinnedEl = document.getElementById("onlyPinned");
@@ -100,6 +107,9 @@
 
   const expandAllBtn = document.getElementById("expandAllBtn");
   const collapseAllBtn = document.getElementById("collapseAllBtn");
+  const apiBtn = document.getElementById("apiBtn");
+  const apiDomainCountEl = document.getElementById("apiDomainCount");
+  const apiDomainSelect = document.getElementById("apiDomainSelect");
   const presetsBtn = document.getElementById("presetsBtn");
   const presetsCountEl = document.getElementById("presetsCount");
   const presetBarEl = document.getElementById("presetBar");
@@ -126,6 +136,26 @@
 
   // Modal elements
   const modalBackdrop = document.getElementById("modalBackdrop");
+  const apiModal = document.getElementById("apiModal");
+  const apiEnabledToggle = document.getElementById("apiEnabledToggle");
+  const apiClearDomainsBtn = document.getElementById("apiClearDomainsBtn");
+  const apiLogRequestsEl = document.getElementById("apiLogRequests");
+  const apiLogResponsesEl = document.getElementById("apiLogResponses");
+  const apiFailuresOnlyEl = document.getElementById("apiFailuresOnly");
+  const apiIgnoreNoiseEl = document.getElementById("apiIgnoreNoise");
+  const apiGraphqlLabelsEl = document.getElementById("apiGraphqlLabels");
+  const apiCaptureHeadersEl = document.getElementById("apiCaptureHeaders");
+  const apiCaptureQueryEl = document.getElementById("apiCaptureQuery");
+  const apiCaptureReqBodyEl = document.getElementById("apiCaptureReqBody");
+  const apiCaptureResBodyEl = document.getElementById("apiCaptureResBody");
+  const apiRedactSensitiveEl = document.getElementById("apiRedactSensitive");
+  const apiSlowThresholdEl = document.getElementById("apiSlowThreshold");
+  const apiIgnoredPatternsEl = document.getElementById("apiIgnoredPatterns");
+  const apiActiveDomainHintEl = document.getElementById("apiActiveDomainHint");
+  const apiCustomDomainForm = document.getElementById("apiCustomDomainForm");
+  const apiCustomDomainInput = document.getElementById("apiCustomDomainInput");
+  const apiDomainsListEl = document.getElementById("apiDomainsList");
+
   const presetsModal = document.getElementById("presetsModal");
   const presetForm = document.getElementById("presetForm");
   const presetNameInput = document.getElementById("presetNameInput");
@@ -203,6 +233,10 @@
   const watchMatchedIds = new Set();
   let diffSelection = []; // [logIdA, logIdB]
   let watchTotalHits = 0;
+  let currentPageHost = "global";
+  let selectedApiDomain = "all"; // "all" | "none" | origin URL
+  const apiDomainCounts = new Map(); // origin -> count
+  let lastDomainSignature = "";
 
   // Storage helpers
   function loadJson(key, fallback) {
@@ -240,6 +274,250 @@
   let presets = Array.isArray(loadJson(PRESETS_KEY, [])) ? loadJson(PRESETS_KEY, []) : [];
   let colorRules = Array.isArray(loadJson(RULES_KEY, [])) ? loadJson(RULES_KEY, []) : [];
   let watchRules = Array.isArray(loadJson(WATCH_KEY, [])) ? loadJson(WATCH_KEY, []) : [];
+
+  const defaultApiConfig = {
+    enabled: true,
+    logRequests: true,
+    logResponses: true,
+    failuresOnly: false,
+    ignoreNoise: true,
+    graphqlLabels: true,
+    captureHeaders: true,
+    captureQuery: true,
+    captureRequestBody: true,
+    captureResponseBody: true,
+    redactSensitive: true,
+    slowThresholdMs: 500,
+    dupWindowMs: 2000,
+    ignoredPatterns: [],
+  };
+  let apiConfig = { ...defaultApiConfig, ...loadJson(API_CONFIG_KEY, {}) };
+  let apiDomainByHost = loadJson(API_DOMAIN_BY_HOST_KEY, {});
+  if (!apiDomainByHost || typeof apiDomainByHost !== "object") apiDomainByHost = {};
+
+  function saveApiConfig() {
+    saveJson(API_CONFIG_KEY, apiConfig);
+    syncApiConfigToPage();
+  }
+
+  function saveApiDomainSelection(domain) {
+    selectedApiDomain = domain || "all";
+    apiDomainByHost[currentPageHost] = selectedApiDomain;
+    saveJson(API_DOMAIN_BY_HOST_KEY, apiDomainByHost);
+    renderApiDomainDropdown();
+    if (!apiModal.hidden) renderApiDomainsList();
+  }
+
+  function loadApiDomainForHost(host) {
+    currentPageHost = host || "global";
+    const saved = apiDomainByHost[currentPageHost];
+    selectedApiDomain = typeof saved === "string" && saved ? saved : "all";
+    if (selectedApiDomain !== "all" && selectedApiDomain !== "none" && !apiDomainCounts.has(selectedApiDomain)) {
+      apiDomainCounts.set(selectedApiDomain, 0);
+    }
+    renderApiDomainDropdown();
+  }
+
+  function refreshPageHost(callback) {
+    try {
+      chrome.devtools.inspectedWindow.eval("location.host || location.hostname || 'global'", (host, isEx) => {
+        if (!isEx && typeof host === "string" && host) {
+          loadApiDomainForHost(host);
+        }
+        if (callback) callback();
+      });
+    } catch {
+      if (callback) callback();
+    }
+  }
+
+  function syncApiConfigToPage() {
+    try {
+      const serialized = JSON.stringify(apiConfig);
+      chrome.devtools.inspectedWindow.eval(
+        `window.__DEVTOOLS_LOGGER_API_CONFIG__ = ${serialized}; window.__DEVTOOLS_LOGGER_API__ && window.__DEVTOOLS_LOGGER_API__.setApiConfig(${serialized});`
+      );
+    } catch {}
+  }
+
+  function applyApiConfigToUI() {
+    apiEnabledToggle.checked = Boolean(apiConfig.enabled);
+    apiLogRequestsEl.checked = Boolean(apiConfig.logRequests);
+    apiLogResponsesEl.checked = Boolean(apiConfig.logResponses);
+    apiFailuresOnlyEl.checked = Boolean(apiConfig.failuresOnly);
+    apiIgnoreNoiseEl.checked = Boolean(apiConfig.ignoreNoise);
+    apiGraphqlLabelsEl.checked = Boolean(apiConfig.graphqlLabels);
+    apiCaptureHeadersEl.checked = Boolean(apiConfig.captureHeaders);
+    apiCaptureQueryEl.checked = Boolean(apiConfig.captureQuery);
+    apiCaptureReqBodyEl.checked = Boolean(apiConfig.captureRequestBody);
+    apiCaptureResBodyEl.checked = Boolean(apiConfig.captureResponseBody);
+    apiRedactSensitiveEl.checked = Boolean(apiConfig.redactSensitive);
+    apiSlowThresholdEl.value = String(typeof apiConfig.slowThresholdMs === "number" ? apiConfig.slowThresholdMs : 500);
+    apiIgnoredPatternsEl.value = Array.isArray(apiConfig.ignoredPatterns)
+      ? apiConfig.ignoredPatterns.join(", ")
+      : "";
+  }
+
+  function recordApiDomain(origin) {
+    if (!origin || typeof origin !== "string") return;
+    apiDomainCounts.set(origin, (apiDomainCounts.get(origin) || 0) + 1);
+  }
+
+  function renderApiDomainDropdown(force = false) {
+    const entries = Array.from(apiDomainCounts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    const totalCalls = entries.reduce((sum, [, c]) => sum + c, 0);
+    const sig = `${selectedApiDomain}|${entries.map(([d, c]) => `${d}:${c}`).join(",")}`;
+    if (!force && sig === lastDomainSignature) return;
+    lastDomainSignature = sig;
+
+    const frag = document.createDocumentFragment();
+    const allOpt = document.createElement("option");
+    allOpt.value = "all";
+    allOpt.textContent = `All domains (${totalCalls})`;
+    frag.appendChild(allOpt);
+
+    const noneOpt = document.createElement("option");
+    noneOpt.value = "none";
+    noneOpt.textContent = "None (hide API)";
+    frag.appendChild(noneOpt);
+
+    entries.forEach(([origin, count]) => {
+      const opt = document.createElement("option");
+      opt.value = origin;
+      opt.textContent = `${origin} (${count})`;
+      frag.appendChild(opt);
+    });
+
+    apiDomainSelect.innerHTML = "";
+    apiDomainSelect.appendChild(frag);
+    if (selectedApiDomain !== "all" && selectedApiDomain !== "none" && !apiDomainCounts.has(selectedApiDomain)) {
+      const customOpt = document.createElement("option");
+      customOpt.value = selectedApiDomain;
+      customOpt.textContent = `${selectedApiDomain} (0)`;
+      apiDomainSelect.appendChild(customOpt);
+    }
+    apiDomainSelect.value = selectedApiDomain;
+
+    const domainCount = entries.length;
+    apiDomainCountEl.textContent = String(domainCount);
+    apiDomainCountEl.hidden = domainCount === 0;
+
+    if (apiActiveDomainHintEl) {
+      if (selectedApiDomain === "all") apiActiveDomainHintEl.textContent = `Showing: All domains (${currentPageHost})`;
+      else if (selectedApiDomain === "none") apiActiveDomainHintEl.textContent = `Showing: Hidden (${currentPageHost})`;
+      else apiActiveDomainHintEl.textContent = `Showing: ${selectedApiDomain} (${currentPageHost})`;
+    }
+  }
+
+  function syncDomainsFromPage() {
+    try {
+      chrome.devtools.inspectedWindow.eval(
+        "window.__DEVTOOLS_LOGGER_API__ && window.__DEVTOOLS_LOGGER_API__.getApiDomains ? window.__DEVTOOLS_LOGGER_API__.getApiDomains() : null",
+        (domains, isEx) => {
+          if (isEx || !domains || typeof domains !== "object") return;
+          let changed = false;
+          for (const [origin, count] of Object.entries(domains)) {
+            if (!origin) continue;
+            const num = Number(count) || 0;
+            const prev = apiDomainCounts.get(origin) || 0;
+            if (num > prev) {
+              apiDomainCounts.set(origin, num);
+              changed = true;
+            } else if (!apiDomainCounts.has(origin)) {
+              apiDomainCounts.set(origin, num);
+              changed = true;
+            }
+          }
+          if (changed) {
+            renderApiDomainDropdown();
+            if (!apiModal.hidden) renderApiDomainsList();
+          }
+        }
+      );
+    } catch {}
+  }
+
+  function renderApiDomainsList() {
+    apiDomainsListEl.innerHTML = "";
+    const entries = Array.from(apiDomainCounts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+
+    if (entries.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "list-empty";
+      empty.textContent = "No API domains discovered yet. Trigger a fetch/XHR call on the page or add one manually above.";
+      apiDomainsListEl.appendChild(empty);
+      return;
+    }
+
+    // "All domains" row
+    const allRow = document.createElement("div");
+    allRow.className = "list-item";
+    const allInfo = document.createElement("div");
+    allInfo.className = "list-item-main";
+    const allTitle = document.createElement("div");
+    allTitle.className = "list-item-title";
+    allTitle.textContent = "All domains";
+    if (selectedApiDomain === "all") {
+      const b = document.createElement("span");
+      b.className = "domain-badge-active";
+      b.textContent = "Active";
+      allTitle.appendChild(b);
+    }
+    const allSub = document.createElement("div");
+    allSub.className = "list-item-sub";
+    allSub.textContent = "Display API requests & responses from every discovered domain";
+    allInfo.append(allTitle, allSub);
+    const allActs = document.createElement("div");
+    allActs.className = "list-item-actions";
+    const showAllBtn = document.createElement("button");
+    showAllBtn.type = "button";
+    showAllBtn.className = "icon-btn";
+    showAllBtn.textContent = "Show all";
+    showAllBtn.addEventListener("click", () => {
+      saveApiDomainSelection("all");
+      render();
+      showToast("Showing all API domains");
+    });
+    allActs.appendChild(showAllBtn);
+    allRow.append(allInfo, allActs);
+    apiDomainsListEl.appendChild(allRow);
+
+    entries.forEach(([origin, count]) => {
+      const row = document.createElement("div");
+      row.className = "list-item";
+      const main = document.createElement("div");
+      main.className = "list-item-main";
+      const title = document.createElement("div");
+      title.className = "list-item-title mono";
+      title.textContent = origin;
+      if (selectedApiDomain === origin) {
+        const b = document.createElement("span");
+        b.className = "domain-badge-active";
+        b.textContent = "Selected";
+        title.appendChild(b);
+      }
+      const sub = document.createElement("div");
+      sub.className = "list-item-sub";
+      sub.textContent = `${count} intercepted ${count === 1 ? "event" : "events"}`;
+      main.append(title, sub);
+
+      const acts = document.createElement("div");
+      acts.className = "list-item-actions";
+      const selBtn = document.createElement("button");
+      selBtn.type = "button";
+      selBtn.className = "icon-btn";
+      selBtn.textContent = selectedApiDomain === origin ? "Selected" : "Select";
+      selBtn.disabled = selectedApiDomain === origin;
+      selBtn.addEventListener("click", () => {
+        saveApiDomainSelection(origin);
+        render();
+        showToast(`Filtering API logs to ${origin}`);
+      });
+      acts.appendChild(selBtn);
+      row.append(main, acts);
+      apiDomainsListEl.appendChild(row);
+    });
+  }
 
   function savePrefs() {
     saveJson(PREFS_KEY, prefs);
@@ -339,7 +617,8 @@
     hookInstalling = true;
     try {
       const source = await getHookSource();
-      const wrapped = `window.__DEVTOOLS_LOGGER_PAUSED__ = ${Boolean(isPaused)};\n${source}`;
+      const apiCfgJson = JSON.stringify(apiConfig);
+      const wrapped = `window.__DEVTOOLS_LOGGER_PAUSED__ = ${Boolean(isPaused)};\nwindow.__DEVTOOLS_LOGGER_API_CONFIG__ = ${apiCfgJson};\n${source}`;
       chrome.devtools.inspectedWindow.eval(wrapped, (result, isException) => {
         hookInstalling = false;
         if (isException || !result) {
@@ -347,6 +626,7 @@
           if (callback) callback(false);
         } else {
           showHookWarning("");
+          syncApiConfigToPage();
           if (callback) callback(true);
         }
       });
@@ -418,6 +698,9 @@
           if (item.groupId && !groupExpandedState.has(item.groupId)) {
             groupExpandedState.set(item.groupId, !item.collapsed);
           }
+          if (item.type === "api" && item.api && item.api.origin) {
+            recordApiDomain(item.api.origin);
+          }
           logs.push(item);
           newlyAdded.push(item);
         }
@@ -427,6 +710,8 @@
           logs.splice(0, dropCount);
         }
 
+        renderApiDomainDropdown();
+        if (!apiModal.hidden) renderApiDomainsList();
         processWatchAlerts(newlyAdded);
         render({ autoScrollOnAppend: true });
       });
@@ -458,11 +743,18 @@
       tableSortState.clear();
       pinnedIds.clear();
       watchMatchedIds.clear();
+      apiDomainCounts.clear();
       diffSelection = [];
       activeMatchIndex = -1;
       updateDiffIndicator();
+      renderApiDomainDropdown(true);
     }
+    try {
+      const parsedNav = new URL(url);
+      if (parsedNav.host) loadApiDomainForHost(parsedNav.host);
+    } catch {}
     render({ autoScrollOnAppend: true });
+    syncApiConfigToPage();
     if (isPaused) {
       try {
         chrome.devtools.inspectedWindow.eval(
@@ -495,10 +787,14 @@
     return testRe.test(String(text));
   }
 
-  // Structured query parser: supports level:error, src:foo, -src:bar, -exclude
+  // Structured query parser: supports level:error, method:POST, status:4xx, domain:api., slow:>500, src:foo, -src:bar, -exclude
   function parseStructuredQuery(raw) {
     const tokens = {
       levels: [],
+      methods: [],
+      statuses: [],
+      domains: [],
+      minSlowMs: null,
       srcInclude: [],
       srcExclude: [],
       textExclude: [],
@@ -516,6 +812,15 @@
       const lower = part.toLowerCase();
       if (lower.startsWith("level:") && part.length > 6) {
         tokens.levels.push(lower.slice(6));
+      } else if (lower.startsWith("method:") && part.length > 7) {
+        tokens.methods.push(lower.slice(7).toUpperCase());
+      } else if (lower.startsWith("status:") && part.length > 7) {
+        tokens.statuses.push(lower.slice(7));
+      } else if (lower.startsWith("domain:") && part.length > 7) {
+        tokens.domains.push(lower.slice(7));
+      } else if (lower.startsWith("slow:") && part.length > 5) {
+        const num = Number(lower.slice(5).replace(/^>=?/, ""));
+        if (Number.isFinite(num) && num >= 0) tokens.minSlowMs = num;
       } else if (lower.startsWith("src:") && part.length > 4) {
         tokens.srcInclude.push(part.slice(4));
       } else if (lower.startsWith("-src:") && part.length > 5) {
@@ -537,6 +842,10 @@
     const structured = parseStructuredQuery(raw);
     const hasStructured =
       structured.levels.length > 0 ||
+      structured.methods.length > 0 ||
+      structured.statuses.length > 0 ||
+      structured.domains.length > 0 ||
+      structured.minSlowMs !== null ||
       structured.srcInclude.length > 0 ||
       structured.srcExclude.length > 0 ||
       structured.textExclude.length > 0;
@@ -648,6 +957,21 @@
     );
   }
 
+  function statusMatchesToken(api, token) {
+    if (!api) return false;
+    if (token === "err" || token === "error" || token === "fail") return Boolean(api.isError);
+    if (token === "req" || token === "request" || token === "pending") return api.phase === "request";
+    if (token === "res" || token === "response") return api.phase === "response";
+    if (/^[1-5]xx$/.test(token)) {
+      const prefix = Number(token[0]);
+      return api.phase === "response" && Math.floor((api.status || 0) / 100) === prefix;
+    }
+    if (/^\d{3}$/.test(token)) {
+      return api.phase === "response" && String(api.status) === token;
+    }
+    return false;
+  }
+
   function logMatchesFilter(log, matcher) {
     if (log.type === "nav") return true;
     if (onlyPinnedEl.checked && !pinnedIds.has(log.id)) return false;
@@ -655,9 +979,34 @@
     const checkbox = levelCheckboxes[log.type];
     if (checkbox && !checkbox.checked) return false;
 
+    // API Domain dropdown filtering
+    if (log.type === "api" && log.api) {
+      if (selectedApiDomain === "none") return false;
+      if (selectedApiDomain !== "all" && log.api.origin !== selectedApiDomain) return false;
+    }
+
     const { structured } = matcher;
     if (structured.levels.length > 0 && !structured.levels.includes(log.type)) {
       return false;
+    }
+    if (structured.methods.length > 0) {
+      if (log.type !== "api" || !log.api || !structured.methods.includes(String(log.api.method || "").toUpperCase())) {
+        return false;
+      }
+    }
+    if (structured.statuses.length > 0) {
+      if (log.type !== "api" || !log.api || !structured.statuses.some((st) => statusMatchesToken(log.api, st))) {
+        return false;
+      }
+    }
+    if (structured.domains.length > 0) {
+      const hay = log.type === "api" && log.api ? `${log.api.origin || ""} ${log.api.host || ""}`.toLowerCase() : "";
+      if (!hay || !structured.domains.every((d) => hay.includes(d))) return false;
+    }
+    if (structured.minSlowMs !== null) {
+      if (log.type !== "api" || !log.api || typeof log.api.durationMs !== "number" || log.api.durationMs < structured.minSlowMs) {
+        return false;
+      }
     }
 
     const srcLower = (log.source || "").toLowerCase();
@@ -1682,6 +2031,7 @@
         prev.log.type !== "nav" &&
         entry.type !== "group" &&
         entry.type !== "table" &&
+        entry.type !== "api" &&
         prev.log.sig === entry.sig &&
         !pinnedIds.has(entry.id) &&
         !pinnedIds.has(prev.log.id)
@@ -1715,7 +2065,7 @@
   }
 
   function updateLevelCounts() {
-    const counts = { log: 0, info: 0, warn: 0, error: 0, debug: 0, table: 0, group: 0 };
+    const counts = { log: 0, info: 0, warn: 0, error: 0, debug: 0, table: 0, group: 0, api: 0 };
     for (const entry of logs) {
       if (Object.prototype.hasOwnProperty.call(counts, entry.type)) {
         counts[entry.type]++;
@@ -1819,6 +2169,158 @@
     copyToClipboard(label).then(() => showToast(`Copied ${label}`));
   }
 
+  // API helpers (cURL, fetch, Diff prev, row summary)
+  function shellEscapeSingle(str) {
+    return "'" + String(str).replace(/'/g, "'\\''") + "'";
+  }
+
+  function formatApiBodyForSnippet(rawBody) {
+    if (rawBody === undefined || rawBody === null) return null;
+    const unwrapped = unwrapForJson(rawBody);
+    if (unwrapped === "" || unwrapped === undefined || unwrapped === null) return null;
+    if (typeof unwrapped === "string") return unwrapped;
+    try {
+      return JSON.stringify(unwrapped);
+    } catch {
+      return String(unwrapped);
+    }
+  }
+
+  function buildCurlCommand(api) {
+    if (!api || !api.url) return "";
+    const parts = [`curl -X ${api.method || "GET"} ${shellEscapeSingle(api.url)}`];
+    const headers = api.requestHeaders || {};
+    Object.entries(headers).forEach(([k, v]) => {
+      if (/^host$|^content-length$/i.test(k)) return;
+      parts.push(`-H ${shellEscapeSingle(`${k}: ${v}`)}`);
+    });
+    const bodyStr = formatApiBodyForSnippet(api.requestBody);
+    if (bodyStr !== null && api.method !== "GET" && api.method !== "HEAD") {
+      parts.push(`--data-raw ${shellEscapeSingle(bodyStr)}`);
+    }
+    return parts.join(" \\\n  ");
+  }
+
+  function buildFetchSnippet(api) {
+    if (!api || !api.url) return "";
+    const opts = { method: api.method || "GET" };
+    const headers = {};
+    Object.entries(api.requestHeaders || {}).forEach(([k, v]) => {
+      if (/^host$|^content-length$/i.test(k)) return;
+      headers[k] = v;
+    });
+    if (Object.keys(headers).length > 0) opts.headers = headers;
+    const bodyStr = formatApiBodyForSnippet(api.requestBody);
+    if (bodyStr !== null && api.method !== "GET" && api.method !== "HEAD") {
+      opts.body = bodyStr;
+    }
+    return `fetch(${JSON.stringify(api.url)}, ${JSON.stringify(opts, null, 2)});`;
+  }
+
+  function findPreviousApiLog(targetLog) {
+    if (!targetLog || !targetLog.api) return null;
+    const idx = logs.indexOf(targetLog);
+    const start = idx >= 0 ? idx - 1 : logs.length - 1;
+    const epKey = targetLog.api.endpointKey || `${targetLog.api.method} ${targetLog.api.origin}${targetLog.api.pathname}`;
+    const phase = targetLog.api.phase;
+    for (let i = start; i >= 0; i--) {
+      const candidate = logs[i];
+      if (candidate.type !== "api" || !candidate.api) continue;
+      const candKey = candidate.api.endpointKey || `${candidate.api.method} ${candidate.api.origin}${candidate.api.pathname}`;
+      if (candKey === epKey && candidate.api.phase === phase) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  function diffWithPreviousApiCall(targetLog) {
+    const prev = findPreviousApiLog(targetLog);
+    if (!prev) {
+      showToast("No previous call found for this endpoint");
+      return;
+    }
+    diffSelection = [prev.id, targetLog.id];
+    updateDiffIndicator();
+    renderDiffModal();
+    openModal(diffModal);
+    render();
+  }
+
+  function renderApiSummary(api, regex) {
+    const wrap = document.createElement("span");
+    wrap.className = "api-summary";
+
+    const phaseEl = document.createElement("span");
+    phaseEl.className = `api-phase ${api.phase === "request" ? "api-phase-req" : "api-phase-res"}`;
+    phaseEl.textContent = api.phase === "request" ? "REQ" : "RES";
+    wrap.appendChild(phaseEl);
+
+    const methodEl = document.createElement("span");
+    methodEl.className = "api-method-badge";
+    methodEl.textContent = api.method || "GET";
+    wrap.appendChild(methodEl);
+
+    if (api.phase === "response") {
+      const st = Number(api.status) || 0;
+      const stEl = document.createElement("span");
+      const stClass = api.isError || st === 0 || st >= 400
+        ? st >= 400 && st < 500
+          ? "api-status-warn"
+          : "api-status-err"
+        : "api-status-ok";
+      stEl.className = `api-status-badge ${stClass}`;
+      stEl.textContent = st === 0 ? "ERR" : `${st}${api.statusText ? ` ${api.statusText}` : ""}`;
+      wrap.appendChild(stEl);
+    }
+
+    if (api.graphqlOp) {
+      const gqlEl = document.createElement("span");
+      gqlEl.className = "api-gql-op";
+      gqlEl.textContent = `GQL:${api.graphqlOp}`;
+      wrap.appendChild(gqlEl);
+    }
+
+    const epEl = document.createElement("span");
+    epEl.className = "api-endpoint";
+    epEl.appendChild(highlightText((api.pathname || "/") + (api.search || ""), regex, false));
+    wrap.appendChild(epEl);
+
+    if (api.host) {
+      const domEl = document.createElement("span");
+      domEl.className = "api-domain-tag";
+      domEl.appendChild(highlightText(api.host, regex, false));
+      wrap.appendChild(domEl);
+    }
+
+    if (api.phase === "response" && typeof api.durationMs === "number") {
+      const durEl = document.createElement("span");
+      durEl.className = "api-duration";
+      durEl.textContent = api.durationMs < 1000
+        ? `${Math.round(api.durationMs)}ms`
+        : `${(api.durationMs / 1000).toFixed(2)}s`;
+      wrap.appendChild(durEl);
+    }
+
+    if (api.isSlow) {
+      const slowEl = document.createElement("span");
+      slowEl.className = "api-flag api-flag-slow";
+      slowEl.textContent = "SLOW";
+      slowEl.title = `Exceeded ${apiConfig.slowThresholdMs}ms threshold`;
+      wrap.appendChild(slowEl);
+    }
+
+    if (api.isDuplicate) {
+      const dupEl = document.createElement("span");
+      dupEl.className = "api-flag api-flag-dup";
+      dupEl.textContent = "DUP";
+      dupEl.title = "Duplicate request to same endpoint within 2s";
+      wrap.appendChild(dupEl);
+    }
+
+    return wrap;
+  }
+
   // Main render loop
   function render({ autoScrollOnAppend = false } = {}) {
     const wasNearBottom = logsEl.scrollHeight - logsEl.scrollTop - logsEl.clientHeight < 40;
@@ -1880,6 +2382,7 @@
 
         const row = document.createElement("div");
         row.className = `log-row ${log.type}`;
+        if (log.type === "api" && log.api && log.api.isError) row.classList.add("api-error");
         if (isPinned) row.classList.add("pinned");
         if (diffIdx === 0) row.classList.add("diff-selected-a");
         if (diffIdx === 1) row.classList.add("diff-selected-b");
@@ -1966,13 +2469,20 @@
           content.appendChild(kindBadge);
         }
 
-        const formatted = tryRenderFormattedArgs(log.args, log.id, matcher.regex);
-        if (formatted) {
-          formatted.elements.forEach((el) => content.appendChild(el));
-        } else {
+        if (log.type === "api" && log.api) {
+          content.appendChild(renderApiSummary(log.api, matcher.regex));
           log.args.forEach((arg, idx) => {
             content.appendChild(renderArg(arg, `${log.id}:${idx}`, matcher.regex, log.id));
           });
+        } else {
+          const formatted = tryRenderFormattedArgs(log.args, log.id, matcher.regex);
+          if (formatted) {
+            formatted.elements.forEach((el) => content.appendChild(el));
+          } else {
+            log.args.forEach((arg, idx) => {
+              content.appendChild(renderArg(arg, `${log.id}:${idx}`, matcher.regex, log.id));
+            });
+          }
         }
 
         if (log.traceStack) {
@@ -1989,6 +2499,45 @@
 
         const actions = document.createElement("div");
         actions.className = "log-actions";
+
+        if (log.type === "api" && log.api) {
+          const curlBtn = document.createElement("button");
+          curlBtn.type = "button";
+          curlBtn.className = "row-btn row-btn-api";
+          curlBtn.textContent = "cURL";
+          curlBtn.title = "Copy request as cURL command";
+          curlBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            copyToClipboard(buildCurlCommand(log.api)).then((ok) =>
+              showToast(ok ? "Copied cURL" : "Copy failed")
+            );
+          });
+          actions.appendChild(curlBtn);
+
+          const fetchBtn = document.createElement("button");
+          fetchBtn.type = "button";
+          fetchBtn.className = "row-btn row-btn-api";
+          fetchBtn.textContent = "fetch";
+          fetchBtn.title = "Copy request as fetch() snippet";
+          fetchBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            copyToClipboard(buildFetchSnippet(log.api)).then((ok) =>
+              showToast(ok ? "Copied fetch()" : "Copy failed")
+            );
+          });
+          actions.appendChild(fetchBtn);
+
+          const diffPrevBtn = document.createElement("button");
+          diffPrevBtn.type = "button";
+          diffPrevBtn.className = "row-btn row-btn-api";
+          diffPrevBtn.textContent = "Diff prev";
+          diffPrevBtn.title = "Diff against previous call to the same endpoint";
+          diffPrevBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            diffWithPreviousApiCall(log);
+          });
+          actions.appendChild(diffPrevBtn);
+        }
 
         const pinBtn = document.createElement("button");
         pinBtn.type = "button";
@@ -2193,6 +2742,8 @@
       ext = "html";
     } else {
       const payload = {
+        format: "console-organizer-session",
+        version: 1,
         exportedAt: new Date().toISOString(),
         count: lastVisibleEntries.length,
         filters: {
@@ -2201,6 +2752,7 @@
           useRegex: prefs.useRegex,
           invert: prefs.invert,
           onlyPinned: onlyPinnedEl.checked,
+          apiDomain: selectedApiDomain,
           levels: Object.fromEntries(
             Object.entries(levelCheckboxes).map(([k, el]) => [k, el.checked])
           ),
@@ -2209,13 +2761,27 @@
           log.type === "nav"
             ? { type: "nav", url: log.url, time: new Date(log.time).toISOString() }
             : {
+                id: log.id,
                 type: log.type,
                 kind: log.kind,
                 count,
+                time: lastTime,
                 firstTime: new Date(firstTime).toISOString(),
                 lastTime: new Date(lastTime).toISOString(),
                 source: log.source || null,
                 sourceUrl: log.sourceUrl || null,
+                line: typeof log.line === "number" ? log.line : null,
+                col: typeof log.col === "number" ? log.col : null,
+                groupId: log.groupId || undefined,
+                groupPath: Array.isArray(log.groupPath) && log.groupPath.length ? log.groupPath : undefined,
+                collapsed: typeof log.collapsed === "boolean" ? log.collapsed : undefined,
+                api: log.api
+                  ? {
+                      ...log.api,
+                      requestBody: log.api.requestBody !== undefined ? unwrapForJson(log.api.requestBody) : undefined,
+                      responseBody: log.api.responseBody !== undefined ? unwrapForJson(log.api.responseBody) : undefined,
+                    }
+                  : undefined,
                 args: log.args.map(unwrapForJson),
                 traceStack: log.traceStack || undefined,
               }
@@ -2236,6 +2802,107 @@
     showToast(`Exported ${lastVisibleEntries.length} rows (.${ext})`);
   }
 
+  // Import JSON Log Session
+  function parseImportedTime(entry) {
+    if (typeof entry.time === "number" && Number.isFinite(entry.time)) return entry.time;
+    const raw = entry.lastTime || entry.firstTime || entry.time;
+    if (typeof raw === "string") {
+      const parsed = Date.parse(raw);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return Date.now();
+  }
+
+  function normalizeImportedEntry(raw, idx) {
+    if (!raw || typeof raw !== "object") return null;
+    if (raw.type === "nav") {
+      return {
+        id: genId("imp-nav"),
+        type: "nav",
+        kind: "nav",
+        url: String(raw.url || "page"),
+        args: [],
+        time: parseImportedTime(raw),
+        source: "",
+        sourceUrl: "",
+        groupPath: [],
+        sig: `imp-nav-${idx}-${Date.now()}`,
+      };
+    }
+
+    const allowedTypes = new Set(["log", "info", "warn", "error", "debug", "table", "group", "api"]);
+    const type = allowedTypes.has(raw.type) ? raw.type : "log";
+    const entry = {
+      id: typeof raw.id === "string" && raw.id ? raw.id : genId(`imp-${idx}`),
+      type,
+      kind: typeof raw.kind === "string" ? raw.kind : type,
+      args: Array.isArray(raw.args) ? raw.args : raw.message !== undefined ? [raw.message] : [],
+      time: parseImportedTime(raw),
+      source: raw.source ? String(raw.source) : "",
+      sourceUrl: raw.sourceUrl ? String(raw.sourceUrl) : "",
+      line: typeof raw.line === "number" ? raw.line : null,
+      col: typeof raw.col === "number" ? raw.col : null,
+      groupPath: Array.isArray(raw.groupPath) ? raw.groupPath : [],
+    };
+    if (raw.groupId) {
+      entry.groupId = String(raw.groupId);
+      entry.collapsed = Boolean(raw.collapsed);
+      if (!groupExpandedState.has(entry.groupId)) {
+        groupExpandedState.set(entry.groupId, !entry.collapsed);
+      }
+    }
+    if (raw.traceStack) entry.traceStack = String(raw.traceStack);
+    if (type === "api" && raw.api && typeof raw.api === "object") {
+      entry.api = { ...raw.api };
+      if (entry.api.origin) recordApiDomain(entry.api.origin);
+    }
+    entry.sig = computeSignature(entry);
+    return entry;
+  }
+
+  async function importLogsSession(file) {
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const rawLogs = Array.isArray(parsed)
+        ? parsed
+        : parsed && Array.isArray(parsed.logs)
+          ? parsed.logs
+          : null;
+      if (!rawLogs) throw new Error("Expected exported JSON session object or array of logs");
+
+      const imported = [];
+      for (let i = 0; i < rawLogs.length; i++) {
+        const entry = normalizeImportedEntry(rawLogs[i], i);
+        if (entry) imported.push(entry);
+      }
+      if (imported.length === 0) {
+        showToast("No valid logs found in file");
+        return;
+      }
+
+      // Deduplicate IDs if importing into a non-empty panel
+      const existingIds = new Set(logs.map((l) => l.id));
+      for (const entry of imported) {
+        if (existingIds.has(entry.id)) entry.id = genId("imp");
+        existingIds.add(entry.id);
+      }
+
+      logs = logs.concat(imported);
+      if (logs.length > PANEL_MAX_LOGS) {
+        logs.splice(0, logs.length - PANEL_MAX_LOGS);
+      }
+      renderApiDomainDropdown(true);
+      if (!apiModal.hidden) renderApiDomainsList();
+      render();
+      showToast(`Imported ${imported.length} logs from ${file.name}`);
+    } catch (err) {
+      showToast(`Import failed: ${err.message}`, 2800);
+    } finally {
+      importSessionFile.value = "";
+    }
+  }
+
   // Clear / Pause / Expand-Collapse all
   function clearAllLogs() {
     try {
@@ -2249,9 +2916,12 @@
     tableSortState.clear();
     pinnedIds.clear();
     watchMatchedIds.clear();
+    apiDomainCounts.clear();
     diffSelection = [];
     activeMatchIndex = -1;
     updateDiffIndicator();
+    renderApiDomainDropdown(true);
+    if (!apiModal.hidden) renderApiDomainsList();
     render();
     showToast("Cleared logs");
   }
@@ -2312,7 +2982,7 @@
   const modalNavTabs = Array.from(document.querySelectorAll("[data-modal-tab]"));
 
   function openModal(modalEl) {
-    const panes = [presetsModal, rulesModal, watchModal, diffModal, guideModal];
+    const panes = [apiModal, presetsModal, rulesModal, watchModal, diffModal, guideModal];
     panes.forEach((m) => {
       m.hidden = m !== modalEl;
     });
@@ -2326,7 +2996,7 @@
 
   function closeModals() {
     modalBackdrop.hidden = true;
-    [presetsModal, rulesModal, watchModal, diffModal, guideModal].forEach((m) => {
+    [apiModal, presetsModal, rulesModal, watchModal, diffModal, guideModal].forEach((m) => {
       m.hidden = true;
     });
   }
@@ -2334,7 +3004,12 @@
   modalNavTabs.forEach((tab) => {
     tab.addEventListener("click", () => {
       const targetId = tab.dataset.modalTab;
-      if (targetId === "presetsModal") {
+      if (targetId === "apiModal") {
+        applyApiConfigToUI();
+        syncDomainsFromPage();
+        renderApiDomainsList();
+        openModal(apiModal);
+      } else if (targetId === "presetsModal") {
         renderPresetsList();
         openModal(presetsModal);
         presetNameInput.focus();
@@ -2691,6 +3366,14 @@
 
   function extractComparablePayload(log) {
     if (!log) return undefined;
+    if (log.type === "api" && log.api) {
+      if (log.api.phase === "response" && log.api.responseBody !== undefined) {
+        return unwrapForJson(log.api.responseBody);
+      }
+      if (log.api.phase === "request" && log.api.requestBody !== undefined) {
+        return unwrapForJson(log.api.requestBody);
+      }
+    }
     if (log.args.length === 1) return unwrapForJson(log.args[0]);
     return log.args.map(unwrapForJson);
   }
@@ -2746,11 +3429,19 @@
     const logA = logs.find((l) => l.id === diffSelection[0]);
     const logB = logs.find((l) => l.id === diffSelection[1]);
 
+    const formatDiffLabel = (log) => {
+      if (log.type === "api" && log.api) {
+        const st = log.api.phase === "response" ? ` ${log.api.status || "ERR"}` : " REQ";
+        return `[${formatTime(log.time)}] ${log.api.method}${st} ${log.api.pathname}`;
+      }
+      return `[${formatTime(log.time)}] ${log.args.map((a) => formatValuePlain(a, 0)).join(" ").slice(0, 70)}`;
+    };
+
     diffLabelA.textContent = logA
-      ? `[${formatTime(logA.time)}] ${logA.args.map((a) => formatValuePlain(a, 0)).join(" ").slice(0, 70)}`
+      ? formatDiffLabel(logA)
       : 'Click "Diff" on any log row';
     diffLabelB.textContent = logB
-      ? `[${formatTime(logB.time)}] ${logB.args.map((a) => formatValuePlain(a, 0)).join(" ").slice(0, 70)}`
+      ? formatDiffLabel(logB)
       : 'Click "Diff" on a second log row';
 
     diffOutputEl.innerHTML = "";
@@ -2875,6 +3566,11 @@
   pauseBtn.addEventListener("click", togglePause);
   clearBtn.addEventListener("click", clearAllLogs);
   exportBtn.addEventListener("click", exportLogs);
+  importBtn.addEventListener("click", () => importSessionFile.click());
+  importSessionFile.addEventListener("change", () => {
+    const file = importSessionFile.files?.[0];
+    if (file) importLogsSession(file);
+  });
   expandAllBtn.addEventListener("click", () => setAllExpanded(true));
   collapseAllBtn.addEventListener("click", () => setAllExpanded(false));
 
@@ -2927,6 +3623,90 @@
   });
 
   // Modal open/close wiring
+  apiBtn.addEventListener("click", () => {
+    applyApiConfigToUI();
+    syncDomainsFromPage();
+    renderApiDomainsList();
+    openModal(apiModal);
+  });
+  apiDomainSelect.addEventListener("change", () => {
+    saveApiDomainSelection(apiDomainSelect.value);
+    render();
+  });
+
+  function syncApiControlsFromUI() {
+    apiConfig.enabled = apiEnabledToggle.checked;
+    apiConfig.logRequests = apiLogRequestsEl.checked;
+    apiConfig.logResponses = apiLogResponsesEl.checked;
+    apiConfig.failuresOnly = apiFailuresOnlyEl.checked;
+    apiConfig.ignoreNoise = apiIgnoreNoiseEl.checked;
+    apiConfig.graphqlLabels = apiGraphqlLabelsEl.checked;
+    apiConfig.captureHeaders = apiCaptureHeadersEl.checked;
+    apiConfig.captureQuery = apiCaptureQueryEl.checked;
+    apiConfig.captureRequestBody = apiCaptureReqBodyEl.checked;
+    apiConfig.captureResponseBody = apiCaptureResBodyEl.checked;
+    apiConfig.redactSensitive = apiRedactSensitiveEl.checked;
+    const slowVal = Number(apiSlowThresholdEl.value);
+    apiConfig.slowThresholdMs = Number.isFinite(slowVal) && slowVal >= 0 ? slowVal : 500;
+    apiConfig.ignoredPatterns = apiIgnoredPatternsEl.value
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    saveApiConfig();
+  }
+
+  [
+    apiEnabledToggle,
+    apiLogRequestsEl,
+    apiLogResponsesEl,
+    apiFailuresOnlyEl,
+    apiIgnoreNoiseEl,
+    apiGraphqlLabelsEl,
+    apiCaptureHeadersEl,
+    apiCaptureQueryEl,
+    apiCaptureReqBodyEl,
+    apiCaptureResBodyEl,
+    apiRedactSensitiveEl,
+  ].forEach((el) => el.addEventListener("change", syncApiControlsFromUI));
+
+  [apiSlowThresholdEl, apiIgnoredPatternsEl].forEach((el) =>
+    el.addEventListener("change", syncApiControlsFromUI)
+  );
+
+  apiClearDomainsBtn.addEventListener("click", () => {
+    apiDomainCounts.clear();
+    selectedApiDomain = "all";
+    apiDomainByHost[currentPageHost] = "all";
+    saveJson(API_DOMAIN_BY_HOST_KEY, apiDomainByHost);
+    try {
+      chrome.devtools.inspectedWindow.eval(
+        "window.__DEVTOOLS_LOGGER_API__ && window.__DEVTOOLS_LOGGER_API__.clearApiDomains()"
+      );
+    } catch {}
+    renderApiDomainDropdown(true);
+    renderApiDomainsList();
+    render();
+    showToast("Discovered API domains reset");
+  });
+
+  apiCustomDomainForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    let raw = apiCustomDomainInput.value.trim();
+    if (!raw) return;
+    if (!/^https?:\/\//i.test(raw)) raw = "https://" + raw;
+    try {
+      const u = new URL(raw);
+      const origin = u.origin;
+      if (!apiDomainCounts.has(origin)) apiDomainCounts.set(origin, 0);
+      saveApiDomainSelection(origin);
+      apiCustomDomainInput.value = "";
+      render();
+      showToast(`Filtering API logs to ${origin}`);
+    } catch {
+      showToast("Invalid domain URL");
+    }
+  });
+
   presetsBtn.addEventListener("click", () => {
     renderPresetsList();
     openModal(presetsModal);
@@ -3200,6 +3980,9 @@
         console.count("render");
         console.assert(false, "Sample assertion check", { expected: true, actual: false });
         console.trace("Sample stack trace");
+        if (window.__DEVTOOLS_LOGGER_API__ && window.__DEVTOOLS_LOGGER_API__.emitDemoApiLogs) {
+          window.__DEVTOOLS_LOGGER_API__.emitDemoApiLogs();
+        }
       })();
     `;
     try {
@@ -3238,11 +4021,16 @@
   // Boot
   applyTheme();
   applyPrefsToUI();
+  applyApiConfigToUI();
   renderPresetBar();
   updateFeatureCounts();
   updateDiffIndicator();
+  renderApiDomainDropdown(true);
   syncExtensionIcon(0);
   render();
-  fetchLogs();
+  refreshPageHost(() => {
+    syncApiConfigToPage();
+    fetchLogs();
+  });
   setInterval(fetchLogs, POLL_INTERVAL_MS);
 })();

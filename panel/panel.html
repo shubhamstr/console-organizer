@@ -83,7 +83,7 @@
           <input
             id="filterInput"
             type="text"
-            placeholder="Filter logs… (level:error src:app.js -noise) (Ctrl+F)"
+            placeholder="Filter… (level:api method:POST status:4xx domain:api. src:app.js -noise) (Ctrl+F)"
             autocomplete="off"
             spellcheck="false"
             aria-label="Filter logs"
@@ -211,6 +211,31 @@
             </svg>
             <span class="btn-label">Export</span>
           </button>
+          <button
+            id="importBtn"
+            class="icon-btn"
+            type="button"
+            title="Import exported JSON log session"
+          >
+            <svg
+              class="icon-svg"
+              viewBox="0 0 16 16"
+              width="13"
+              height="13"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M8 10.5 V3" />
+              <path d="M4.8 5.8 L8 2.6 L11.2 5.8" />
+              <path d="M3 13 H13" />
+            </svg>
+            <span class="btn-label">Import</span>
+          </button>
+          <input type="file" id="importSessionFile" accept=".json,application/json" hidden />
         </div>
       </div>
 
@@ -251,6 +276,11 @@
             <span>Group</span>
             <span class="count" id="countGroup">0</span>
           </label>
+          <label class="chip chip-api" title="Show/hide intercepted API requests & responses">
+            <input type="checkbox" id="showApi" checked />
+            <span>API</span>
+            <span class="count" id="countApi">0</span>
+          </label>
           <label class="chip chip-pinned" title="Show only pinned/bookmarked logs">
             <input type="checkbox" id="onlyPinned" />
             <span>★ Pinned</span>
@@ -274,6 +304,15 @@
             title="Collapse all JSON trees, groups, and stack traces"
           >
             ⊟
+          </button>
+          <button
+            id="apiBtn"
+            class="icon-btn"
+            type="button"
+            title="API interceptor settings & discovered domains"
+          >
+            <span>API</span>
+            <span class="pill-count pill-api" id="apiDomainCount" hidden>0</span>
           </button>
           <button
             id="presetsBtn"
@@ -344,6 +383,17 @@
             <input type="checkbox" id="autoScroll" checked />
             <span>Auto-scroll</span>
           </label>
+          <div class="api-domain-control" title="Select main domain URL for intercepted API requests and responses">
+            <span class="api-domain-label">API Domain:</span>
+            <select
+              id="apiDomainSelect"
+              class="select-compact api-domain-select"
+              aria-label="Filter API logs by domain"
+            >
+              <option value="all">All domains (0)</option>
+              <option value="none">None (hide API)</option>
+            </select>
+          </div>
         </div>
         <div id="presetBar" class="preset-bar" hidden></div>
       </div>
@@ -370,6 +420,7 @@
       <section id="panelModal" class="modal modal-wide" role="dialog" aria-label="Console Organizer tools">
         <div class="modal-nav-header">
           <div class="modal-nav-tabs" role="tablist" aria-label="Console Organizer panels">
+            <button type="button" class="modal-nav-tab" role="tab" aria-selected="false" data-modal-tab="apiModal">API Interceptor</button>
             <button type="button" class="modal-nav-tab" role="tab" aria-selected="false" data-modal-tab="presetsModal">Presets</button>
             <button type="button" class="modal-nav-tab" role="tab" aria-selected="false" data-modal-tab="rulesModal">Color Rules</button>
             <button type="button" class="modal-nav-tab" role="tab" aria-selected="false" data-modal-tab="watchModal">Watch Alerts</button>
@@ -377,6 +428,70 @@
             <button type="button" class="modal-nav-tab active" role="tab" aria-selected="true" data-modal-tab="guideModal">Guide</button>
           </div>
           <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+        </div>
+
+        <!-- API Interceptor Pane -->
+        <div id="apiModal" class="modal-pane" role="tabpanel" aria-labelledby="apiTitle" hidden>
+          <div class="modal-pane-bar">
+            <h2 id="apiTitle">API Interceptor</h2>
+            <div class="modal-header-actions">
+              <label class="toggle" title="Enable intercepting fetch and XMLHttpRequest calls">
+                <input type="checkbox" id="apiEnabledToggle" checked />
+                <span>Intercept fetch &amp; XHR</span>
+              </label>
+              <button type="button" id="apiClearDomainsBtn" class="icon-btn">Reset domains</button>
+            </div>
+          </div>
+          <div class="modal-body">
+            <div class="api-settings-card">
+              <div class="api-settings-section">
+                <div class="api-section-title">Display &amp; Filtering</div>
+                <div class="api-checkbox-grid">
+                  <label class="toggle"><input type="checkbox" id="apiLogRequests" checked /><span>Log requests (REQ)</span></label>
+                  <label class="toggle"><input type="checkbox" id="apiLogResponses" checked /><span>Log responses (RES)</span></label>
+                  <label class="toggle"><input type="checkbox" id="apiFailuresOnly" /><span>Failures only (4xx/5xx/ERR)</span></label>
+                  <label class="toggle"><input type="checkbox" id="apiIgnoreNoise" checked /><span>Ignore OPTIONS &amp; static assets</span></label>
+                  <label class="toggle"><input type="checkbox" id="apiGraphqlLabels" checked /><span>GraphQL operationName labels</span></label>
+                </div>
+              </div>
+              <div class="api-settings-section">
+                <div class="api-section-title">Captured Payload &amp; Privacy</div>
+                <div class="api-checkbox-grid">
+                  <label class="toggle"><input type="checkbox" id="apiCaptureHeaders" checked /><span>Headers</span></label>
+                  <label class="toggle"><input type="checkbox" id="apiCaptureQuery" checked /><span>Query params</span></label>
+                  <label class="toggle"><input type="checkbox" id="apiCaptureReqBody" checked /><span>Request body</span></label>
+                  <label class="toggle"><input type="checkbox" id="apiCaptureResBody" checked /><span>Response body</span></label>
+                  <label class="toggle"><input type="checkbox" id="apiRedactSensitive" checked /><span>Redact auth/cookie headers</span></label>
+                </div>
+              </div>
+              <div class="form-grid api-thresholds-grid">
+                <label class="field">
+                  <span>Slow warning threshold (ms, 0 = off)</span>
+                  <input id="apiSlowThreshold" type="number" class="text-input mono" min="0" max="60000" step="50" value="500" />
+                </label>
+                <label class="field">
+                  <span>Ignored URL substrings (comma-separated)</span>
+                  <input id="apiIgnoredPatterns" type="text" class="text-input mono" placeholder="e.g. /health, analytics, hot-update" />
+                </label>
+              </div>
+            </div>
+            <div class="api-domain-section">
+              <div class="api-domain-header">
+                <span class="api-section-title">Discovered API Domains</span>
+                <span class="modal-hint" id="apiActiveDomainHint">Showing: All domains (saved per site)</span>
+              </div>
+              <form id="apiCustomDomainForm" class="inline-form">
+                <input
+                  id="apiCustomDomainInput"
+                  type="text"
+                  class="text-input mono"
+                  placeholder="Add domain manually (e.g. https://api.example.com)"
+                />
+                <button type="submit" class="icon-btn">Select Domain</button>
+              </form>
+              <div id="apiDomainsList" class="item-list"></div>
+            </div>
+          </div>
         </div>
 
         <!-- Presets Pane -->
@@ -437,6 +552,7 @@
                     <option value="debug">Debug</option>
                     <option value="table">Table</option>
                     <option value="group">Group</option>
+                    <option value="api">API</option>
                   </select>
                 </label>
                 <label class="field">
@@ -517,6 +633,7 @@
                     <option value="warn">Warn</option>
                     <option value="error">Error</option>
                     <option value="debug">Debug</option>
+                    <option value="api">API</option>
                   </select>
                 </label>
                 <div class="field field-inline-end">
@@ -661,9 +778,12 @@ console.trace("Trace caller chain");</code></pre>
             <div class="guide-pane" role="tabpanel" data-guide-pane="search" hidden>
               <p>Combine plain text/regex with structured tokens and productivity shortcuts:</p>
               <ul class="guide-list">
-                <li><code>level:error</code> — filter by level (<code>log</code>, <code>info</code>, <code>warn</code>, <code>error</code>, <code>debug</code>, <code>table</code>, <code>group</code>)</li>
+                <li><code>level:error</code> — filter by level (<code>log</code>, <code>info</code>, <code>warn</code>, <code>error</code>, <code>debug</code>, <code>table</code>, <code>group</code>, <code>api</code>)</li>
+                <li><code>method:POST</code> / <code>status:4xx</code> / <code>domain:api.example.com</code> / <code>slow:&gt;500</code> — filter intercepted API calls</li>
                 <li><code>src:api.js</code> / <code>-src:hmr</code> — include or exclude by source filename</li>
                 <li><code>-heartbeat</code> — exclude entries containing a term (works alongside plain search)</li>
+                <li><strong>API Row Actions:</strong> copy any call as <code>cURL</code> or <code>fetch()</code>, or click <code>Diff prev</code> to compare with the previous call to the same endpoint</li>
+                <li><strong>Import / Export JSON Session:</strong> export visible logs (including API payloads) and import them back anytime for bug reports</li>
                 <li><strong>Click a source filename</strong> on any row to jump directly to that file and line in DevTools Sources</li>
                 <li><strong>Hover any JSON property</strong> to <em>Copy value</em> or <em>Copy path</em> (e.g. <code>user.roles[0]</code>)</li>
                 <li><strong>Pin &amp; Diff:</strong> click <code>☆</code> to pin a log, or click <code>Diff</code> on any two logs to compare them side-by-side</li>
