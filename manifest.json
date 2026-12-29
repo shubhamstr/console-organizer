@@ -1,10 +1,25 @@
 {
   "manifest_version": 3,
   "name": "Console Organizer",
-  "version": "1.0.0",
-  "description": "Enhanced console with filters, search highlight, and structured logs",
+  "version": "1.1.0",
+  "description": "Enhanced DevTools console with regex search, match navigation, grouped logs, timestamps, interactive JSON tree, and export",
   "devtools_page": "devtools.html",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Console Organizer — Disabled",
+    "default_icon": {
+      "16": "icons/icon-disabled-16.png",
+      "32": "icons/icon-disabled-32.png",
+      "48": "icons/icon-disabled-48.png",
+      "128": "icons/icon-disabled-128.png"
+    }
+  },
   "icons": {
-    "128": "icons/icon128.png"
+    "16": "icons/icon-enabled-16.png",
+    "32": "icons/icon-enabled-32.png",
+    "48": "icons/icon-enabled-48.png",
+    "128": "icons/icon-enabled-128.png"
   }
 }

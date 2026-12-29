@@ -1,27 +1,279 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Console Organizer</title>
     <link rel="stylesheet" href="panel.css" />
   </head>
   <body>
-    <h2>Console Organizer</h2>
+    <header class="toolbar">
+      <div class="toolbar-row toolbar-main">
+        <div class="action-group">
+          <button
+            id="pauseBtn"
+            class="icon-btn"
+            type="button"
+            title="Pause log capture"
+            aria-pressed="false"
+          >
+            <svg
+              id="pauseIcon"
+              class="icon-svg"
+              viewBox="0 0 16 16"
+              width="13"
+              height="13"
+              aria-hidden="true"
+            >
+              <rect x="3" y="2.5" width="3.5" height="11" rx="1" fill="currentColor" />
+              <rect x="9.5" y="2.5" width="3.5" height="11" rx="1" fill="currentColor" />
+            </svg>
+            <svg
+              id="resumeIcon"
+              class="icon-svg"
+              viewBox="0 0 16 16"
+              width="13"
+              height="13"
+              aria-hidden="true"
+              hidden
+            >
+              <path d="M4 2.5 L13 8 L4 13.5 Z" fill="currentColor" />
+            </svg>
+            <span class="btn-label">Pause</span>
+          </button>
+          <button
+            id="clearBtn"
+            class="icon-btn"
+            type="button"
+            title="Clear all logs (Ctrl+L)"
+          >
+            <svg
+              class="icon-svg"
+              viewBox="0 0 16 16"
+              width="13"
+              height="13"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <circle cx="8" cy="8" r="5.5" />
+              <line x1="4.2" y1="11.8" x2="11.8" y2="4.2" />
+            </svg>
+            <span class="btn-label">Clear</span>
+          </button>
+        </div>
 
-    <div style="display: flex; gap: 6px; margin-bottom: 8px">
-      <input id="filterInput" placeholder="Search logs…" />
+        <div class="search-box" id="searchBox">
+          <svg
+            class="search-icon icon-svg"
+            viewBox="0 0 16 16"
+            width="13"
+            height="13"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <circle cx="7" cy="7" r="4.2" />
+            <line x1="10.2" y1="10.2" x2="13.5" y2="13.5" />
+          </svg>
+          <input
+            id="filterInput"
+            type="text"
+            placeholder="Filter logs… (Ctrl+F)"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Filter logs"
+          />
+          <button
+            id="matchCaseBtn"
+            class="search-toggle"
+            type="button"
+            title="Match case"
+            aria-pressed="false"
+          >
+            Aa
+          </button>
+          <button
+            id="regexBtn"
+            class="search-toggle"
+            type="button"
+            title="Use regular expression"
+            aria-pressed="false"
+          >
+            .*
+          </button>
+          <button
+            id="invertBtn"
+            class="search-toggle"
+            type="button"
+            title="Invert filter (hide matching logs)"
+            aria-pressed="false"
+          >
+            !
+          </button>
+          <button
+            id="clearFilterBtn"
+            class="search-toggle clear-search"
+            type="button"
+            title="Clear filter"
+            hidden
+          >
+            ×
+          </button>
+        </div>
 
-      <button id="clearFilter">Clear</button>
-      <button id="clear">Clear All Logs</button>
-    </div>
+        <div class="match-nav" aria-label="Search match navigation">
+          <span id="matchCounter" class="match-counter" hidden>0 / 0</span>
+          <button
+            id="prevMatchBtn"
+            class="icon-btn compact"
+            type="button"
+            title="Previous match (Shift+Enter)"
+            disabled
+          >
+            <svg
+              class="icon-svg"
+              viewBox="0 0 16 16"
+              width="12"
+              height="12"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M3.5 10 L8 5.5 L12.5 10" />
+            </svg>
+          </button>
+          <button
+            id="nextMatchBtn"
+            class="icon-btn compact"
+            type="button"
+            title="Next match (Enter)"
+            disabled
+          >
+            <svg
+              class="icon-svg"
+              viewBox="0 0 16 16"
+              width="12"
+              height="12"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M3.5 6 L8 10.5 L12.5 6" />
+            </svg>
+          </button>
+        </div>
 
-    <div style="display: flex; gap: 10px; margin-bottom: 8px">
-      <label><input type="checkbox" id="showLog" checked /> Log</label>
-      <label><input type="checkbox" id="showWarn" checked /> Warn</label>
-      <label><input type="checkbox" id="showError" checked /> Error</label>
-    </div>
+        <div class="export-group">
+          <select
+            id="exportFormat"
+            class="select-compact"
+            title="Export format"
+            aria-label="Export format"
+          >
+            <option value="json">JSON</option>
+            <option value="txt">TXT</option>
+          </select>
+          <button
+            id="exportBtn"
+            class="icon-btn"
+            type="button"
+            title="Export visible logs"
+          >
+            <svg
+              class="icon-svg"
+              viewBox="0 0 16 16"
+              width="13"
+              height="13"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M8 2.5 V10" />
+              <path d="M4.8 7.2 L8 10.4 L11.2 7.2" />
+              <path d="M3 13 H13" />
+            </svg>
+            <span class="btn-label">Export</span>
+          </button>
+        </div>
+      </div>
 
-    <div id="logs"></div>
+      <div class="toolbar-row toolbar-filters">
+        <div class="level-filters" role="group" aria-label="Log levels">
+          <label class="chip chip-log">
+            <input type="checkbox" id="showLog" checked />
+            <span>Log</span>
+            <span class="count" id="countLog">0</span>
+          </label>
+          <label class="chip chip-info">
+            <input type="checkbox" id="showInfo" checked />
+            <span>Info</span>
+            <span class="count" id="countInfo">0</span>
+          </label>
+          <label class="chip chip-warn">
+            <input type="checkbox" id="showWarn" checked />
+            <span>Warn</span>
+            <span class="count" id="countWarn">0</span>
+          </label>
+          <label class="chip chip-error">
+            <input type="checkbox" id="showError" checked />
+            <span>Error</span>
+            <span class="count" id="countError">0</span>
+          </label>
+          <label class="chip chip-debug">
+            <input type="checkbox" id="showDebug" checked />
+            <span>Debug</span>
+            <span class="count" id="countDebug">0</span>
+          </label>
+        </div>
+
+        <div class="option-toggles">
+          <label class="toggle" title="Collapse consecutive identical logs">
+            <input type="checkbox" id="groupSimilar" checked />
+            <span>Group similar</span>
+          </label>
+          <label class="toggle" title="Show timestamps on each log">
+            <input type="checkbox" id="showTimestamps" checked />
+            <span>Timestamps</span>
+          </label>
+          <label class="toggle" title="Keep logs across page reloads">
+            <input type="checkbox" id="preserveLog" />
+            <span>Preserve log</span>
+          </label>
+          <label class="toggle" title="Automatically scroll to newest logs">
+            <input type="checkbox" id="autoScroll" checked />
+            <span>Auto-scroll</span>
+          </label>
+        </div>
+      </div>
+    </header>
+
+    <main id="logs" class="logs" role="log" aria-live="polite"></main>
+
+    <footer class="statusbar">
+      <div class="status-left">
+        <span id="statusSummary">0 logs</span>
+        <span id="regexError" class="status-error" hidden></span>
+        <span id="hookWarning" class="status-warn" hidden></span>
+      </div>
+      <div class="status-right">
+        <span id="pauseIndicator" class="status-badge" hidden>Paused</span>
+        <span id="toastMessage" class="status-toast" hidden></span>
+      </div>
+    </footer>
 
     <script src="panel.js"></script>
   </body>
