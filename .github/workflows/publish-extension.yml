@@ -1,0 +1,184 @@
+name: Publish Chrome Extension
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chrome-extension-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and Publish Extension
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. Checkout repository
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 2. Validate manifest
+      - name: Validate manifest
+        run: |
+          jq -e '
+            .manifest_version == 3 and
+            (.name | type == "string") and
+            (.version | type == "string")
+          ' manifest.json
+
+      # 3. Calculate and set next version (e.g. 1.3.0 -> 1.3.1 ... 1.3.9 -> 1.4.0)
+      - name: Set build version
+        id: version
+        run: |
+          FILE="manifest.json"
+
+          BASE_VERSION=$(jq -r '.version' "$FILE")
+
+          if ! [[ "$BASE_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "Invalid version format in $FILE: '$BASE_VERSION' (expected MAJOR.MINOR.PATCH)"
+            exit 1
+          fi
+
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          PATCH="${BASH_REMATCH[3]}"
+
+          # Ensure base-10 arithmetic (avoid octal parsing on leading zeros)
+          MAJOR=$((10#$MAJOR))
+          MINOR=$((10#$MINOR))
+          PATCH=$((10#$PATCH))
+
+          if [ "$PATCH" -lt 9 ]; then
+            PATCH=$((PATCH + 1))
+          else
+            PATCH=0
+            if [ "$MINOR" -lt 9 ]; then
+              MINOR=$((MINOR + 1))
+            else
+              MINOR=0
+              MAJOR=$((MAJOR + 1))
+            fi
+          fi
+
+          NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+
+          jq --arg version "$NEW_VERSION" \
+            '.version = $version' "$FILE" > manifest.tmp
+
+          mv manifest.tmp "$FILE"
+
+          echo "Bumped version: $BASE_VERSION -> $NEW_VERSION"
+          echo "new_version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+
+      # 4. Package extension (allowlist only runtime files)
+      - name: Create ZIP
+        run: |
+          zip -r extension.zip \
+            manifest.json \
+            background.js \
+            content-hook.js \
+            devtools.html \
+            devtools.js \
+            icons \
+            panel \
+            -x "*.svg" \
+            -x "*.DS_Store" \
+            -x "Thumbs.db"
+
+          unzip -l extension.zip
+
+      # 5. Generate OAuth access token
+      - name: Generate OAuth token
+        id: auth
+        env:
+          CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+        run: |
+          TOKEN=$(curl -fsS \
+            -X POST \
+            https://oauth2.googleapis.com/token \
+            -d "client_id=$CLIENT_ID" \
+            -d "client_secret=$CLIENT_SECRET" \
+            -d "refresh_token=$REFRESH_TOKEN" \
+            -d "grant_type=refresh_token" \
+            | jq -er '.access_token')
+
+          echo "::add-mask::$TOKEN"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+
+      # 6. Upload extension
+      - name: Upload to Chrome Web Store
+        env:
+          TOKEN: ${{ steps.auth.outputs.token }}
+          PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+        run: |
+          curl -fsS \
+            -X POST \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/zip" \
+            -T extension.zip \
+            "https://chromewebstore.googleapis.com/upload/v2/publishers/$PUBLISHER_ID/items/$EXTENSION_ID:upload" \
+            -o upload.json
+
+          jq . upload.json
+
+      # 7. Check upload status
+      - name: Verify upload status
+        env:
+          TOKEN: ${{ steps.auth.outputs.token }}
+          PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+        run: |
+          STATE=$(jq -r '.uploadState // empty' upload.json)
+          echo "Initial upload state: ${STATE:-<empty>}"
+
+          if [ "$STATE" = "IN_PROGRESS" ]; then
+            for i in {1..20}; do
+              sleep 15
+
+              STATUS=$(curl -fsS \
+                -H "Authorization: Bearer $TOKEN" \
+                "https://chromewebstore.googleapis.com/v2/publishers/$PUBLISHER_ID/items/$EXTENSION_ID:fetchStatus")
+
+              echo "$STATUS" | jq .
+
+              STATE=$(echo "$STATUS" | jq -r '.lastAsyncUploadState // empty')
+
+              if [ "$STATE" != "IN_PROGRESS" ]; then
+                break
+              fi
+            done
+          fi
+
+          if [ "$STATE" != "SUCCEEDED" ]; then
+            echo "Extension upload failed or did not complete. Final state: ${STATE:-<empty>}"
+            exit 1
+          fi
+
+      # 8. Publish extension
+      - name: Publish to Chrome Web Store
+        env:
+          TOKEN: ${{ steps.auth.outputs.token }}
+          PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+        run: |
+          HTTP_CODE=$(curl -sS \
+            -X POST \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{}' \
+            -w "%{http_code}" \
+            "https://chromewebstore.googleapis.com/v2/publishers/$PUBLISHER_ID/items/$EXTENSION_ID:publish" \
+            -o publish.json)
+
+          echo "HTTP status: $HTTP_CODE"
+          jq . publish.json || cat publish.json
+
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            exit 1
+          fi
