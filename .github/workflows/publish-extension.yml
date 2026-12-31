@@ -84,6 +84,7 @@ jobs:
             devtools.js \
             icons \
             panel \
+            _locales \
             -x "*.svg" \
             -x "*.DS_Store" \
             -x "Thumbs.db"

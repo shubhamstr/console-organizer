@@ -1,0 +1,11 @@
+{
+  "extName": {
+    "message": "Console Organizer"
+  },
+  "extDesc": {
+    "message": "自动捕获 DevTools 控制台日志，支持 API 拦截、cURL/fetch 导出、%c 样式、颜色规则、筛选预设、监控告警与 JSON 对比。"
+  },
+  "actionDefaultTitle": {
+    "message": "Console Organizer — 自动捕获中（打开 DevTools 查看）"
+  }
+}

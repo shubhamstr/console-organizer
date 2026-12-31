@@ -1,0 +1,11 @@
+{
+  "extName": {
+    "message": "Console Organizer"
+  },
+  "extDesc": {
+    "message": "Consola DevTools de captura automática: interceptor API, cURL/fetch, estilos %c, reglas de color, presets, alertas y diff JSON."
+  },
+  "actionDefaultTitle": {
+    "message": "Console Organizer — Captura automática (Abre DevTools para ver)"
+  }
+}

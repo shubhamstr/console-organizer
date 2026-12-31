@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "Console Organizer",
+    "description": "Extension name shown in Chrome and the Chrome Web Store."
+  },
+  "extDesc": {
+    "message": "Auto-capturing DevTools console with API interceptor, cURL/fetch export, %c styles, color rules, presets, watch alerts & JSON diff.",
+    "description": "Short description shown in the Chrome Web Store (max 132 characters)."
+  },
+  "actionDefaultTitle": {
+    "message": "Console Organizer — Auto-capturing (Open DevTools to view)",
+    "description": "Default tooltip for the extension toolbar icon."
+  }
+}

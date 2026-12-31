@@ -1,0 +1,11 @@
+{
+  "extName": {
+    "message": "Console Organizer"
+  },
+  "extDesc": {
+    "message": "API インターセプト、cURL/fetch 出力、%c スタイル、色ルール、プリセット、監視アラート、JSON 差分に対応した自動キャプチャ DevTools コンソール。"
+  },
+  "actionDefaultTitle": {
+    "message": "Console Organizer — 自動キャプチャ中（DevTools を開いて表示）"
+  }
+}

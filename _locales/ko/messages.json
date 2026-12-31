@@ -1,0 +1,11 @@
+{
+  "extName": {
+    "message": "Console Organizer"
+  },
+  "extDesc": {
+    "message": "API 인터셉트, cURL/fetch 내보내기, %c 스타일, 색상 규칙, 프리셋, 감시 알림, JSON 비교를 지원하는 자동 캡처 DevTools 콘솔."
+  },
+  "actionDefaultTitle": {
+    "message": "Console Organizer — 자동 캡처 중 (DevTools를 열어 확인)"
+  }
+}
