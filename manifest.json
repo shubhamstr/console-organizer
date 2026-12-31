@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Console Organizer",
   "version": "1.3.0",
-  "description": "Auto-capturing DevTools console with API interceptor & domain filter, cURL/fetch export, session import, %c styles, color rules, filter presets, pin & JSON diff, watch alerts, and source links",
+  "description": "Auto-capturing DevTools console with API interceptor, cURL/fetch export, %c styles, color rules, presets, watch alerts & JSON diff.",
   "devtools_page": "devtools.html",
   "background": {
     "service_worker": "background.js"
